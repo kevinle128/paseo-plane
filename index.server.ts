@@ -86,7 +86,11 @@ export default function contribute(server: PluginServerContext): () => void {
     void tasks.clear().catch(() => log("task content could not be cleared"));
   });
   void ready.then((failure) => (failure ? undefined : content.prune(Date.now()))).catch(() => log("task content prune failed"));
-  server.handle(tasksSearchRpc, guarded((input) => tasks.search(input)));
+  // The search input schema comes from the host's plugin package. An older host does not export it, and a
+  // handler with no input schema makes the host process exit on the first search. Leave the search out there:
+  // the host answers "Unknown RPC method" and the plugin keeps running.
+  if (tasksSearchRpc.input) server.handle(tasksSearchRpc, guarded((input) => tasks.search(input)));
+  else log("the task search needs a newer Paseo; update Paseo on this host");
   server.handle(tasksLinkRpc, guarded(({ workItemId }) => tasks.link(workItemId)));
   server.handle(tasksStateRpc, guarded((input) => tasks.state(input)));
 
