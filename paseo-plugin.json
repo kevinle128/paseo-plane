@@ -1,0 +1,7 @@
+{
+  "id": "paseo-plane",
+  "name": "Plane",
+  "description": "Link Paseo panes to Plane tasks.",
+  "media": [],
+  "requirements": { "paseo": ">=0.16.0 <0.21.0" }
+}
