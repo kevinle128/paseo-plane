@@ -1,38 +1,53 @@
 import { PluginAttachmentPaneSearchInputSchema } from "@getpaseo/plugin";
 import { describe, expect, it, vi } from "vitest";
 import { createTaskSource } from "../client/task-source";
+import { encodePaneTag } from "../shared/tasks";
 
-const plane = {
+const planeFor = (n: number) => ({
   host: "http://localhost:8000",
   workspace_slug: "vtc",
   project_id: "p-1",
-  work_item_id: "wi-42",
-  key: "NT-42",
-  title: "Fix rounding",
-  url: "http://localhost:3000/vtc/browse/NT-42/",
-};
+  work_item_id: `wi-${n}`,
+  key: `NT-${n}`,
+  title: `Task ${n}`,
+  url: `http://localhost:3000/vtc/browse/NT-${n}/`,
+});
+const LINKED = (n: number) => `This pane is linked to NT-${n}. Open a new pane for another task`;
 
-function composer(metadata: Record<string, unknown> = {}) {
-  return { context: "draft", agent: { metadata }, setMetadata: vi.fn(async (_patch: Record<string, unknown>) => undefined) };
-}
-
-/** `live` is what the host reports for the focused pane; a write to any wrapper of that pane updates it. */
-function setup(link: () => Promise<unknown> = async () => plane) {
-  const rpc = vi.fn(link);
-  const live = { metadata: {} as Record<string, unknown> };
-  const composers = vi.fn(() => [{ context: "draft", agent: { metadata: live.metadata } }]);
+/** A fake host: panes keep their metadata; wrappers are snapshots taken when a pick is made. */
+function setup(link: (workItemId: string) => Promise<unknown> = async (id) => planeFor(Number(id.slice(3)))) {
+  const panes = new Map<string, { context: "agent" | "draft"; metadata: Record<string, unknown> }>();
+  const rpc = vi.fn(async (_contract: unknown, input: { workItemId: string }) => link(input.workItemId));
+  const focusedUsed = vi.fn();
+  const composers = vi.fn((selector: { agentId?: string; focused?: boolean }) => {
+    if (selector.focused) {
+      focusedUsed();
+      return [];
+    }
+    const pane = selector.agentId ? panes.get(selector.agentId) : undefined;
+    return pane ? [{ context: pane.context, agent: { metadata: pane.metadata } }] : [];
+  });
   const source = createTaskSource({ rpc: rpc as never, composers: composers as never });
-  const wrapper = () => {
-    const target = composer();
-    target.setMetadata = vi.fn(async (patch: Record<string, unknown>) => {
-      live.metadata = { ...live.metadata, ...patch };
-    });
-    return target;
-  };
-  return { source, rpc, live, composers, wrapper };
+
+  /** The pick of task `n` in a pane, as the host delivers it: a row tagged by the search, a snapshot wrapper. */
+  function pick(paneId: string, n: number, pane: { agentId: string | null; workspaceId: string | null; cwd: string | null }) {
+    const state = panes.get(paneId) ?? { context: pane.agentId ? ("agent" as const) : ("draft" as const), metadata: {} };
+    panes.set(paneId, state);
+    const wrapper = {
+      context: state.context,
+      agent: { metadata: { ...state.metadata } },
+      setMetadata: vi.fn(async (patch: Record<string, unknown>) => {
+        state.metadata = { ...state.metadata, ...patch };
+      }),
+    };
+    const item = { id: `wi-${n}`, text: encodePaneTag(pane) };
+    return { promise: source.onSelect?.({ item: item as never, composer: wrapper as never }), wrapper };
+  }
+  return { source, rpc, panes, pick, composers, focusedUsed };
 }
 
-const item = { id: "wi-42" } as never;
+const running = (agentId: string) => ({ agentId, workspaceId: "w1", cwd: "/repo" });
+const draft = (workspaceId = "w1") => ({ agentId: null, workspaceId, cwd: "/repo" });
 
 describe("task source", () => {
   it("describes the picker of mockup screen 1", () => {
@@ -49,103 +64,135 @@ describe("task source", () => {
   });
 
   it("takes the pane context the host sends, in every key", () => {
-    const parsed = PluginAttachmentPaneSearchInputSchema.safeParse({ query: "x", workspaceId: "w", agentId: null, cwd: "/repo" });
-    expect(parsed.success).toBe(true);
+    expect(PluginAttachmentPaneSearchInputSchema.safeParse({ query: "x", workspaceId: "w", agentId: null, cwd: "/repo" }).success).toBe(true);
   });
 
   it("links the picked task and writes metadata.plane exactly", async () => {
-    const { source, rpc } = setup();
-    const target = composer();
-    await source.onSelect?.({ item, composer: target as never });
+    const { pick, rpc } = setup();
+    const first = pick("a1", 42, running("a1"));
+    await first.promise;
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "tasks.link" }), { workItemId: "wi-42" });
-    expect(target.setMetadata).toHaveBeenCalledWith({ plane });
+    expect(first.wrapper.setMetadata).toHaveBeenCalledWith({ plane: planeFor(42) });
   });
 
-  it("makes one link and one metadata write for two picks in a row on one composer", async () => {
+  it("links the first of two back-to-back picks for one pane and refuses the second with the reason", async () => {
     let release: (value: unknown) => void = () => undefined;
-    const { source, rpc } = setup(() => new Promise((resolve) => (release = resolve)));
-    const target = composer();
-    const first = source.onSelect?.({ item, composer: target as never });
-    const second = source.onSelect?.({ item, composer: target as never });
-    // Picks run in order, so the link starts on a later tick.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    release(plane);
-    await Promise.all([first, second]);
-    expect(rpc).toHaveBeenCalledTimes(1);
-    expect(target.setMetadata).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the first task when a second wrapper of the pane picks while the first metadata write is pending", async () => {
-    let publish: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => (publish = resolve));
-    const { source, rpc, live, wrapper } = setup();
-    rpc.mockImplementation((async (_rpc: unknown, input: { workItemId: string }) => ({ ...plane, work_item_id: input.workItemId })) as never);
-    const first = wrapper();
-    // The host has not published the first write to the live pane yet.
-    first.setMetadata = vi.fn(async (patch: Record<string, unknown>) => {
-      await held;
-      live.metadata = { ...live.metadata, ...patch };
+    const gate = new Promise((resolve) => (release = resolve));
+    const { pick, panes } = setup(async (id) => {
+      await gate;
+      return planeFor(Number(id.slice(3)));
     });
-    const second = wrapper();
-    const one = source.onSelect?.({ item, composer: first as never });
-    const two = source.onSelect?.({ item: { id: "wi-43" } as never, composer: second as never });
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(first.setMetadata).toHaveBeenCalledTimes(1);
-    expect(rpc).toHaveBeenCalledTimes(1);
-    publish();
-    await Promise.all([one, two]);
-    expect(second.setMetadata).not.toHaveBeenCalled();
-    expect(rpc).toHaveBeenCalledTimes(1);
-    expect((live.metadata.plane as { work_item_id: string }).work_item_id).toBe("wi-42");
+    const one = pick("a1", 1, running("a1"));
+    const two = pick("a1", 2, running("a1"));
+    const rejected = expect(two.promise).rejects.toThrow(LINKED(1));
+    release(undefined);
+    await one.promise;
+    await rejected;
+    expect(panes.get("a1")?.metadata.plane).toEqual(planeFor(1));
+    expect(two.wrapper.setMetadata).not.toHaveBeenCalled();
   });
 
-  it("skips the link when the live pane is already linked although the wrapper is stale", async () => {
-    const { source, rpc, live, wrapper } = setup();
-    live.metadata = { plane };
-    const stale = wrapper();
-    await source.onSelect?.({ item, composer: stale as never });
-    expect(rpc).not.toHaveBeenCalled();
-    expect(stale.setMetadata).not.toHaveBeenCalled();
+  it("refuses a pick of the same task sent twice", async () => {
+    const { pick } = setup();
+    const one = pick("a1", 1, running("a1"));
+    const two = pick("a1", 1, running("a1"));
+    await one.promise;
+    await expect(two.promise).rejects.toThrow(LINKED(1));
   });
 
-  it("allows a new pick after the first one settled or failed", async () => {
+  it("does not overwrite when focus moves to another pane while the first link is pending", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const gate = new Promise((resolve) => (release = resolve));
+    const { pick, panes, focusedUsed } = setup(async (id) => {
+      await gate;
+      return planeFor(Number(id.slice(3)));
+    });
+    // Pane A links task 1 (pending); the user moves to pane B, which has its own task; pane A picks again.
+    panes.set("b1", { context: "agent", metadata: { plane: planeFor(9) } });
+    const first = pick("a1", 1, running("a1"));
+    const second = pick("a1", 2, running("a1"));
+    const rejected = expect(second.promise).rejects.toThrow(LINKED(1));
+    release(undefined);
+    await first.promise;
+    await rejected;
+    expect(panes.get("a1")?.metadata.plane).toEqual(planeFor(1));
+    expect(panes.get("b1")?.metadata.plane).toEqual(planeFor(9));
+    expect(focusedUsed).not.toHaveBeenCalled();
+  });
+
+  it("reads the current task of the pane, not the stale copy of the pick", async () => {
+    const { pick, panes } = setup();
+    const stale = pick("a1", 2, running("a1"));
+    // The pane was linked after the host took its copy and before the pick runs.
+    panes.get("a1")!.metadata = { plane: planeFor(1) };
+    await expect(stale.promise).rejects.toThrow(LINKED(1));
+    expect(stale.wrapper.setMetadata).not.toHaveBeenCalled();
+  });
+
+  it("links both when two different panes each pick", async () => {
+    const { pick, panes } = setup();
+    const one = pick("a1", 1, running("a1"));
+    const two = pick("a2", 2, running("a2"));
+    await Promise.all([one.promise, two.promise]);
+    expect(panes.get("a1")?.metadata.plane).toEqual(planeFor(1));
+    expect(panes.get("a2")?.metadata.plane).toEqual(planeFor(2));
+  });
+
+  it("links one task and refuses the other for two picks in the same draft pane", async () => {
+    const { pick, panes } = setup();
+    const one = pick("d1", 1, draft());
+    const two = pick("d1", 2, draft());
+    await one.promise;
+    await expect(two.promise).rejects.toThrow(LINKED(1));
+    expect(panes.get("d1")?.metadata.plane).toEqual(planeFor(1));
+  });
+
+  it("links draft panes of different workspaces independently, and a later draft pane in the same place anew", async () => {
+    const { pick, panes } = setup();
+    await Promise.all([pick("d1", 1, draft("w1")).promise, pick("d2", 2, draft("w2")).promise]);
+    expect(panes.get("d1")?.metadata.plane).toEqual(planeFor(1));
+    expect(panes.get("d2")?.metadata.plane).toEqual(planeFor(2));
+    // A new draft pane in workspace w1 (the earlier one became an agent): its pick is newer than the link.
+    panes.delete("d1");
+    const later = pick("d3", 3, draft("w1"));
+    await later.promise;
+    expect(panes.get("d3")?.metadata.plane).toEqual(planeFor(3));
+  });
+
+  it("keeps working after a failed link", async () => {
     let fail = true;
-    const { source, rpc } = setup(async () => {
+    const { pick, panes } = setup(async (id) => {
       if (fail) throw new Error("Search again to attach this task");
-      return plane;
+      return planeFor(Number(id.slice(3)));
     });
-    const target = composer();
-    await expect(source.onSelect?.({ item, composer: target as never })).rejects.toThrow("Search again");
+    await expect(pick("a1", 1, running("a1")).promise).rejects.toThrow("Search again");
     fail = false;
-    await source.onSelect?.({ item, composer: target as never });
-    expect(rpc).toHaveBeenCalledTimes(2);
-    expect(target.setMetadata).toHaveBeenCalledTimes(1);
+    await pick("a1", 1, running("a1")).promise;
+    expect(panes.get("a1")?.metadata.plane).toEqual(planeFor(1));
   });
 
-  it("does nothing for a pane that is already linked", async () => {
-    const { source, rpc } = setup();
-    const target = composer({ plane });
-    await source.onSelect?.({ item, composer: target as never });
-    expect(rpc).not.toHaveBeenCalled();
-    expect(target.setMetadata).not.toHaveBeenCalled();
+  it("falls back to the copy of the pick when the row has no pane tag", async () => {
+    const { source, panes } = setup();
+    const wrapper = { context: "draft", agent: { metadata: { plane: planeFor(5) } }, setMetadata: vi.fn() };
+    await expect(source.onSelect?.({ item: { id: "wi-1", text: "" } as never, composer: wrapper as never })).rejects.toThrow(LINKED(5));
+    expect(wrapper.setMetadata).not.toHaveBeenCalled();
+    expect(panes.size).toBe(0);
   });
 
   it("does not write metadata when the link fails", async () => {
-    const { source } = setup(async () => {
+    const { pick } = setup(async () => {
       throw new Error("Sign in to Plane to attach tasks.");
     });
-    const target = composer();
-    await expect(source.onSelect?.({ item, composer: target as never })).rejects.toThrow("Sign in to Plane");
-    expect(target.setMetadata).not.toHaveBeenCalled();
+    const one = pick("a1", 1, running("a1"));
+    await expect(one.promise).rejects.toThrow("Sign in to Plane");
+    expect(one.wrapper.setMetadata).not.toHaveBeenCalled();
   });
 
   it("disables the row with the reason for a linked pane, and shows it normally otherwise", () => {
     const { source } = setup();
-    expect(source.menuItem?.(composer({ plane }) as never)).toEqual({
-      disabled: true,
-      hint: "This pane is linked to NT-42. Open a new pane for another task",
-    });
-    expect(source.menuItem?.(composer() as never)).toBeUndefined();
-    expect(source.menuItem?.(composer({ plane: { key: "x" } }) as never)).toBeUndefined();
+    const linked = { agent: { metadata: { plane: planeFor(42) } } };
+    expect(source.menuItem?.(linked as never)).toEqual({ disabled: true, hint: LINKED(42) });
+    expect(source.menuItem?.({ agent: { metadata: {} } } as never)).toBeUndefined();
+    expect(source.menuItem?.({ agent: { metadata: { plane: { key: "x" } } } } as never)).toBeUndefined();
   });
 });

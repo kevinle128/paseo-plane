@@ -1,34 +1,65 @@
 import type { PluginClientContext, PluginComposer } from "@getpaseo/plugin/client";
-import { readPlaneMetadata } from "../shared/plane-metadata";
-import { TASK_SOURCE_ID, tasksLinkRpc, tasksSearchRpc } from "../shared/tasks";
+import { readPlaneMetadata, type PlaneMetadata } from "../shared/plane-metadata";
+import { TASK_SOURCE_ID, decodePaneTag, tasksLinkRpc, tasksSearchRpc, type PaneTag } from "../shared/tasks";
 import { taskMessages } from "./messages";
 
 type AttachmentSource = Parameters<PluginClientContext["addAttachmentSource"]>[0];
 
-// A second pick for the same composer while the first one is pending joins it, so one pick makes one link.
-const pending = new WeakMap<PluginComposer, Promise<void>>();
+interface PickJob {
+  itemId: string;
+  composer: PluginComposer;
+  pane: PaneTag | null;
+  /** Position in the order of events: picks and finished links share one counter. */
+  stamp: number;
+}
 
 /**
  * The "Plane task" attachment source. A pick links the task to the pane and adds nothing to the attachment
- * tray: the host waits for `onSelect` and keeps the item out of the message. A pane that is already linked
- * keeps its task; the menu row is disabled with the reason.
+ * tray: the host waits for `onSelect` and keeps the item out of the message. A pane keeps one task: a second
+ * pick for it fails with the reason, and the menu row is disabled.
+ *
+ * Picks run one at a time. Each reads the current task of its own pane by the pane's identity, not the focused
+ * pane and not the composer copy the host handed over, which is a snapshot from the moment of the pick.
  */
 export function createTaskSource(client: Pick<PluginClientContext, "rpc" | "composers">): AttachmentSource {
-  // The host hands out a new composer object for each selection, so the object cannot tell whether two picks
-  // belong to one pane. The live composer of the focused pane can: it is read again before the write.
-  // Picks from different composer wrappers run one after the other: a wrapper is no stable pane id, so the next
-  // pick may only check the live pane after the previous metadata write has settled.
   let queue: Promise<void> = Promise.resolve();
-  const linkedNow = (composer: PluginComposer): boolean => {
-    if (readPlaneMetadata(composer.agent.metadata)) return true;
-    try {
-      return client
-        .composers({ focused: true })
-        .some((live) => live.context === composer.context && readPlaneMetadata(live.agent.metadata) !== null);
-    } catch {
-      return false;
+  let clock = 0;
+  // A pane with no agent yet has no id to read by. Its link is remembered here, with the time it finished: a
+  // pick made before that time holds a composer copy older than the link, and must see the link.
+  const draftLinks = new Map<string, { plane: PlaneMetadata; stamp: number }>();
+
+  const draftKey = (pane: PaneTag | null) => (pane ? `${pane.workspaceId ?? ""}\n${pane.cwd ?? ""}` : "");
+
+  /** The task of the pane right now, or `null` when it has none. */
+  function currentPlane(pick: PickJob): PlaneMetadata | null {
+    const { pane, composer } = pick;
+    if (pane?.agentId) {
+      try {
+        const live = client.composers({ agentId: pane.agentId });
+        if (live.length > 0) {
+          return live.map((entry) => readPlaneMetadata(entry.agent.metadata)).find((plane) => plane !== null) ?? null;
+        }
+      } catch {
+        // The composer of the agent is not reachable; the copy of the pick is all there is.
+      }
+      return readPlaneMetadata(composer.agent.metadata);
     }
-  };
+    const remembered = draftLinks.get(draftKey(pane));
+    if (remembered && pick.stamp < remembered.stamp) return remembered.plane;
+    return readPlaneMetadata(composer.agent.metadata);
+  }
+
+  async function run(pick: PickJob): Promise<void> {
+    const linked = currentPlane(pick);
+    if (linked) throw new Error(taskMessages.linkedHint(linked.key));
+    const plane = await client.rpc(tasksLinkRpc, { workItemId: pick.itemId });
+    // Nothing else writes between the check and here but the pane itself; look once more before the write.
+    const now = currentPlane(pick);
+    if (now) throw new Error(taskMessages.linkedHint(now.key));
+    await pick.composer.setMetadata({ plane });
+    if (!pick.pane?.agentId) draftLinks.set(draftKey(pick.pane), { plane, stamp: ++clock });
+  }
+
   return {
     id: TASK_SOURCE_ID,
     title: taskMessages.sourceTitle,
@@ -39,20 +70,10 @@ export function createTaskSource(client: Pick<PluginClientContext, "rpc" | "comp
     // The plugin answers the query itself, from the repository of the pane.
     wantsPaneContext: true,
     onSelect({ item, composer }) {
-      const inFlight = pending.get(composer);
-      if (inFlight) return inFlight;
-      const run = queue.then(async () => {
-        if (linkedNow(composer)) return;
-        const plane = await client.rpc(tasksLinkRpc, { workItemId: item.id });
-        // Another pick for this pane may have finished while the link was made; the first one stays.
-        if (linkedNow(composer)) return;
-        await composer.setMetadata({ plane });
-      }).finally(() => {
-        pending.delete(composer);
-      });
-      pending.set(composer, run);
-      queue = run.catch(() => undefined);
-      return run;
+      const pick: PickJob = { itemId: item.id, composer, pane: decodePaneTag(item.text), stamp: ++clock };
+      const result = queue.then(() => run(pick));
+      queue = result.catch(() => undefined);
+      return result;
     },
     menuItem(composer) {
       const plane = readPlaneMetadata(composer.agent.metadata);

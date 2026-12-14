@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PluginAttachmentItem, PluginAttachmentPaneSearchInput } from "@getpaseo/plugin";
 import { NO_PROJECT_TEXT, PLANE_UNREACHABLE_TEXT, SEARCH_AGAIN_TEXT, SIGN_IN_REQUIRED_TEXT } from "../shared/messages";
 import type { PlaneMetadata } from "../shared/plane-metadata";
-import { TASK_RESOURCE_TYPE } from "../shared/tasks";
+import { TASK_RESOURCE_TYPE, encodePaneTag } from "../shared/tasks";
 import { readRemote } from "./git-remote";
 import { htmlToText } from "./html-text";
 import { PlaneError, parseJson, type PlaneClient } from "./plane-client";
@@ -185,6 +185,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     const projects = await projectsFor(credentialFile, remote);
     if (projects.length === 0) throw new Error(NO_PROJECT_TEXT);
 
+    const paneTag = encodePaneTag({ agentId: input.agentId, workspaceId: input.workspaceId, cwd: input.cwd });
     const items: PluginAttachmentItem[] = [];
     const records = new Map<string, TaskRecord>();
     let answered = 0;
@@ -221,7 +222,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
           identifier: key,
           title: item.name,
           url,
-          text: "",
+          text: paneTag,
           resourceType: TASK_RESOURCE_TYPE,
           group: project.identifier,
           icon: "circle-dot",

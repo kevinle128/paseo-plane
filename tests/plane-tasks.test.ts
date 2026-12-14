@@ -102,7 +102,7 @@ describe("search", () => {
         identifier: "NT-42",
         title: "Task 42",
         url: `${WEB}/vtc/browse/NT-42/`,
-        text: "",
+        text: JSON.stringify({ agentId: null, workspaceId: "w1", cwd: "/repo" }),
         resourceType: "plane-task",
         group: "NT",
         icon: "circle-dot",

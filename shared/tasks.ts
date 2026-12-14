@@ -34,3 +34,28 @@ export const tasksStateRpc = defineRpc({
     stateGroup: z.string(),
   }),
 });
+
+/**
+ * Who the search was for. The host runs a search per pane and keeps its rows with that pane, so the pane that
+ * shows a row is the pane that searched. The tag travels in the row's `text`, which is never attached, because
+ * the host hands a picked row to the client without the pane it came from.
+ */
+const PaneTag = z.object({
+  agentId: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  cwd: z.string().nullable(),
+});
+export type PaneTag = z.infer<typeof PaneTag>;
+
+export function encodePaneTag(pane: PaneTag): string {
+  return JSON.stringify({ agentId: pane.agentId, workspaceId: pane.workspaceId, cwd: pane.cwd });
+}
+
+export function decodePaneTag(text: string): PaneTag | null {
+  try {
+    const parsed = PaneTag.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
