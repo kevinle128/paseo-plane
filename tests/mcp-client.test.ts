@@ -87,6 +87,14 @@ describe("fetchSkill", () => {
     expect(fake.calls).toHaveLength(1);
   });
 
+  it("stops before any follow-up request when initialize names a version this client does not support", async () => {
+    for (const protocolVersion of ["2099-01-01", "2025-06-18\r\nX-Injected: 1"]) {
+      const fake = mcp({ status: 200, body: { jsonrpc: "2.0", id: 1, result: { protocolVersion } } });
+      await expect(run(fake).promise).rejects.toThrow(SKILL_UNAVAILABLE_TEXT);
+      expect(fake.calls).toHaveLength(1);
+    }
+  });
+
   it("maps a 401 to the sign-in text and reports the credential id", async () => {
     const onUnauthorized = vi.fn();
     const { promise } = run(mcp({ status: 401, body: { error: "invalid_api_key" } }), onUnauthorized);

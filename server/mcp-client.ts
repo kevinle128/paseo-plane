@@ -22,6 +22,9 @@ const ToolResult = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
 });
 
+/** The version this client asks for first, then the older versions it can still speak over Streamable HTTP. */
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26"] as const;
+
 export interface FetchSkillInput {
   client: PlaneClient;
   url: string;
@@ -112,7 +115,7 @@ export async function fetchSkill(input: FetchSkillInput): Promise<string> {
       id: 1,
       method: "initialize",
       params: {
-        protocolVersion: "2025-06-18",
+        protocolVersion: SUPPORTED_PROTOCOL_VERSIONS[0],
         capabilities: {},
         clientInfo: { name: "paseo-plane", version: input.version },
       },
@@ -123,9 +126,10 @@ export async function fetchSkill(input: FetchSkillInput): Promise<string> {
     log(`skill request failed (initialize${initialized.error?.code === undefined ? "" : ` error ${initialized.error.code}`})`);
     throw new SkillError(SKILL_UNAVAILABLE_TEXT);
   }
-  const negotiated = z.object({ protocolVersion: z.string().min(1) }).safeParse(initialized.result);
+  // A version this client cannot speak must end the exchange before any follow-up request is sent under it.
+  const negotiated = z.object({ protocolVersion: z.enum(SUPPORTED_PROTOCOL_VERSIONS) }).safeParse(initialized.result);
   if (!negotiated.success) {
-    log("skill request failed (initialize without a protocol version)");
+    log("skill request failed (initialize without a supported protocol version)");
     throw new SkillError(SKILL_UNAVAILABLE_TEXT);
   }
   protocolVersion = negotiated.data.protocolVersion;
