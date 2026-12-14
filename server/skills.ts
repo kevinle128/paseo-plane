@@ -1,4 +1,4 @@
-import { NEW_TASK_SKILL } from "../shared/constants";
+import { COMMAND_SKILLS } from "../shared/constants";
 import { NO_PLANE_TOOLS_TEXT, SIGN_IN_REQUIRED_TEXT, SKILL_UNAVAILABLE_TEXT } from "../shared/messages";
 import { SkillError, fetchSkill } from "./mcp-client";
 import { isMcpProvider } from "./open-hook";
@@ -27,8 +27,8 @@ export interface SkillsGetInput {
  */
 export function createSkills(deps: SkillsDeps) {
   return async function get(input: SkillsGetInput): Promise<{ text: string }> {
-    // The remote error for an unknown name echoes it, so only the supported skill is requested.
-    if (input.name !== NEW_TASK_SKILL) throw new SkillError(SKILL_UNAVAILABLE_TEXT);
+    // The remote error for an unknown name echoes it, so only the supported skills are requested.
+    if (!(COMMAND_SKILLS as readonly string[]).includes(input.name)) throw new SkillError(SKILL_UNAVAILABLE_TEXT);
     const credential = await deps.currentCredential();
     if (!credential) throw new SkillError(SIGN_IN_REQUIRED_TEXT);
     // An open pane must have been opened with the server and with the credential that is current now: a pane that
