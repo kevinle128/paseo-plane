@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "@getpaseo/client": "0.20.2",
-    "@getpaseo/plugin": "file:../paseo-select-pane/packages/plugin",
+    "@getpaseo/plugin": "https://github.com/kevinle128/paseo/releases/download/mf-desktop-v0.20.2-mf.6/getpaseo-plugin-0.20.2-mf.6.tgz",
     "@getpaseo/protocol": "0.20.2",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^24.0.0",
