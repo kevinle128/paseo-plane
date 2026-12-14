@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/kevinle128/paseo-plane/compare/v0.3.0...v0.3.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* keep the plugin running on a Paseo host without the pane search schema ([#11](https://github.com/kevinle128/paseo-plane/issues/11)) ([48fc598](https://github.com/kevinle128/paseo-plane/commit/48fc598ddeace53eb36bcc96be0050f2b55edf65))
+
 ## [0.3.0](https://github.com/kevinle128/paseo-plane/compare/v0.2.1...v0.3.0) (2026-12-14)
 
 
