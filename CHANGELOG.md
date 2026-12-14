@@ -1,0 +1,10 @@
+# Changelog
+
+## [0.2.0](https://github.com/kevinle128/paseo-plane/compare/v0.1.0...v0.2.0) (2026-12-14)
+
+
+### Features
+
+* add the Plane settings screen and device sign-in ([#2](https://github.com/kevinle128/paseo-plane/issues/2)) ([e448fa5](https://github.com/kevinle128/paseo-plane/commit/e448fa5688fcc9cc221421aed50c2626a70a323d))
+* attach a Plane task to a pane and send it once with the first turn ([#6](https://github.com/kevinle128/paseo-plane/issues/6)) ([ce2ac2b](https://github.com/kevinle128/paseo-plane/commit/ce2ac2b8dc3e5841cccdcbe852cab11a21bbcb8a))
+* attach the Plane MCP server to agents and add /new-plane-task ([#3](https://github.com/kevinle128/paseo-plane/issues/3)) ([2a812a3](https://github.com/kevinle128/paseo-plane/commit/2a812a3ae8217ebe2a54ee4ef0481d520d3c88b9))
