@@ -1,5 +1,4 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import pkg from "./package.json";
 import { createAccount } from "./server/account";
 import { ensureDataDir, resolveDataDir } from "./server/data-dir";
 import { createOpenHook } from "./server/open-hook";
@@ -13,6 +12,7 @@ import { createTurnContextHook } from "./server/turn-context-hook";
 import { cancelRpc, loginRpc, logoutRpc, skillsGetRpc, statusRpc } from "./shared/rpc";
 import { tasksLinkRpc, tasksSearchRpc, tasksStateRpc } from "./shared/tasks";
 import { connection, parsePlaneUrl } from "./shared/settings";
+import { PLUGIN_VERSION } from "./shared/version";
 
 export default function contribute(server: PluginServerContext): () => void {
   const settings = server.registerSettings(connection);
@@ -68,7 +68,7 @@ export default function contribute(server: PluginServerContext): () => void {
     currentCredential: () => account.currentCredential(),
     mcpUrl: (credential) => account.mcpUrl(credential),
     attached: open.attached,
-    version: pkg.version,
+    version: PLUGIN_VERSION,
     log,
   });
   server.handle(skillsGetRpc, guarded(skills));
