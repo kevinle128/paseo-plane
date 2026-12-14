@@ -432,7 +432,7 @@ describe("account switch", () => {
       currentCredential: async () => {
         const read = signedIn;
         // The first read of a link checks the sign in; the second one follows the write.
-        if (armed && ++reads === 2) void tasks.clear();
+        if (armed && ++reads === 2) clearing = tasks.clear();
         return read;
       },
       content: createTaskContent(dir),
@@ -440,10 +440,39 @@ describe("account switch", () => {
       log: () => undefined,
       readRemote: async () => "git.example.com/vtc/nt",
     });
+    let clearing: Promise<void> | undefined;
     await tasks.search(input());
     armed = true;
     await expect(tasks.link("wi-42")).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
     expect(reads).toBe(2);
+    // The clear must finish before the test removes the folder, and it takes the file the link wrote.
+    await clearing;
+    await expect(readdir(join(dir, "tasks"))).rejects.toThrow();
+  });
+
+  it("keeps no row of a search when a clear starts during its last credential read", async () => {
+    let armed = false;
+    let reads = 0;
+    let clearing: Promise<void> | undefined;
+    const fake = fakeFetch((request) => normalRoutes(request, new URL(request.url)));
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => {
+        const read = signedIn;
+        // The first read of a search checks the sign in; the second one follows the listing.
+        if (armed && ++reads === 2) clearing = tasks.clear();
+        return read;
+      },
+      content: createTaskContent(dir),
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => "git.example.com/vtc/nt",
+    });
+    armed = true;
+    await expect(tasks.search(input())).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
+    await clearing;
+    armed = false;
+    await expect(tasks.link("wi-42")).rejects.toThrow(SEARCH_AGAIN_TEXT);
   });
 });
 

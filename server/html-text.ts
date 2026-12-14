@@ -30,7 +30,8 @@ export function htmlToText(html: string): string {
   const text = html
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "\n- ")
+    // Plane's editor wraps the text of a list item in a paragraph; the bullet stays on the line of that text.
+    .replace(/<li\b[^>]*>(?:\s*<p\b[^>]*>)?/gi, "\n- ")
     .replace(/<\/(p|li|h[1-6]|div|ul|ol|pre|blockquote|tr)\s*>/gi, "\n")
     .replace(/<(p|h[1-6]|div|ul|ol|pre|blockquote|tr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]*>/g, "");

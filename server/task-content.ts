@@ -90,9 +90,13 @@ export function createTaskContent(dir: string) {
       try {
         await handle.writeFile(workItemId);
         await handle.sync();
-      } finally {
+      } catch (error) {
+        // An empty marker reads as a claim still being written: left behind, it would block the text for good.
         await handle.close();
+        await rm(file, { force: true }).catch(() => undefined);
+        throw error;
       }
+      await handle.close();
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

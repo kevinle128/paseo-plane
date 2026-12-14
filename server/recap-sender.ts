@@ -25,6 +25,8 @@ export interface RecapSenderDeps {
 
 interface Job {
   cancelled: boolean;
+  /** `recap.at` in milliseconds: an older recap never cancels the job of a newer one. */
+  at: number;
   /** Stops a pending wait at once. */
   wake: () => void;
 }
@@ -37,6 +39,7 @@ interface Job {
  */
 export function createRecapSender(deps: RecapSenderDeps) {
   const jobs = new Map<string, Job>();
+  let disposed = false;
 
   /** `true` when the recap was handled and there is nothing left to retry. */
   async function attempt(credential: CredentialFile, agentId: string, body: unknown, slug: string): Promise<boolean> {
@@ -50,7 +53,8 @@ export function createRecapSender(deps: RecapSenderDeps) {
         credentialId: credential.id,
       });
       if (response.status >= 200 && response.status < 300) return true;
-      if (response.status >= 500) return false;
+      // Rate limits pass like a server error, so a burst of recaps is retried later instead of dropped.
+      if (response.status === 429 || response.status >= 500) return false;
       deps.log(`recap not accepted (agent ${agentId}, HTTP ${response.status})`);
       return true;
     } catch (error) {
@@ -100,16 +104,20 @@ export function createRecapSender(deps: RecapSenderDeps) {
       }
       const { agent, recap } = parsed.data;
       const plane = readPlaneMetadata(agent.metadata as Parameters<typeof readPlaneMetadata>[0]);
-      if (!plane || recap.text === "" || Number.isNaN(Date.parse(recap.at))) return;
+      const at = Date.parse(recap.at);
+      if (disposed || !plane || recap.text === "" || Number.isNaN(at)) return;
       const credential = await deps.currentCredential();
-      if (!credential || credential.origin !== plane.host) return;
+      // A dispose during the credential read stops this recap too: no request or timer may outlive the plugin.
+      if (disposed || !credential || credential.origin !== plane.host) return;
 
       const previous = jobs.get(agent.id);
+      // Events can arrive or resolve out of order: a recap older than the running one is dropped, not sent.
+      if (previous && previous.at > at) return;
       if (previous) {
         previous.cancelled = true;
         previous.wake();
       }
-      const job: Job = { cancelled: false, wake: () => undefined };
+      const job: Job = { cancelled: false, at, wake: () => undefined };
       jobs.set(agent.id, job);
       const body = { work_item_id: plane.work_item_id, recap: recap.text.slice(0, MAX_RECAP_CHARACTERS), recap_at: recap.at };
       void run(job, credential, agent.id, plane.workspace_slug, body)
@@ -124,6 +132,7 @@ export function createRecapSender(deps: RecapSenderDeps) {
 
   /** Cancels every pending retry. */
   function dispose(): void {
+    disposed = true;
     for (const job of jobs.values()) {
       job.cancelled = true;
       job.wake();

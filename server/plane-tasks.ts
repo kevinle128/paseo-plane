@@ -136,13 +136,15 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     const cacheKey = `${credentialFile.id}\n${credentialFile.origin}\n${remote}`;
     const cached = lookupCache.get(cacheKey);
     if (cached && deps.now() - cached.at < LOOKUP_CACHE_MS) return cached.projects;
+    const clearsAtStart = clears;
     const body = await get(
       credentialFile,
       `${credentialFile.origin}/api/v1/users/me/repository-projects/?remote=${encodeURIComponent(remote)}`,
     );
     const parsed = z.array(Project).safeParse(body);
     if (!parsed.success) throw new Error(PLANE_UNREACHABLE_TEXT);
-    lookupCache.set(cacheKey, { at: deps.now(), projects: parsed.data });
+    // A clear during the request dropped the cache; the answer of the old session must not refill it.
+    if (clears === clearsAtStart) lookupCache.set(cacheKey, { at: deps.now(), projects: parsed.data });
     return parsed.data;
   }
 
@@ -179,6 +181,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   }
 
   async function search(input: PluginAttachmentPaneSearchInput): Promise<{ items: PluginAttachmentItem[] }> {
+    const clearsAtStart = clears;
     const credentialFile = await credential();
     const remote = await remoteOf(input.cwd);
     if (!remote) throw new Error(NO_PROJECT_TEXT);
@@ -231,8 +234,10 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     }
     if (answered === 0 && failure) throw failure;
     // The listing took a while: when the credential changed meanwhile (sign out, another account), nothing of it
-    // may be shown or kept.
-    if ((await deps.currentCredential())?.id !== credentialFile.id) throw new SignInRequiredError();
+    // may be shown or kept. The generation is read after the credential, so a clear that starts during that read
+    // is seen too.
+    const current = await deps.currentCredential();
+    if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
     for (const [id, record] of records) tasks.set(id, record);
     return { items };
   }

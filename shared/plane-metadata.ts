@@ -1,6 +1,15 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 
+function isWebUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 /** The link between a pane and a Plane task, stored as `metadata.plane` of the agent. */
 export const PlaneMetadata = z.object({
   host: z.string().min(1),
@@ -9,7 +18,8 @@ export const PlaneMetadata = z.object({
   work_item_id: z.string().min(1),
   key: z.string().min(1),
   title: z.string(),
-  url: z.string().min(1),
+  // The pill opens this link outside the app: only a web page, never another scheme.
+  url: z.string().refine(isWebUrl),
 });
 export type PlaneMetadata = z.infer<typeof PlaneMetadata>;
 

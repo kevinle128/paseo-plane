@@ -7,6 +7,10 @@ describe("htmlToText", () => {
     expect(htmlToText(html)).toBe("Goal\nFix the rounding.\nSecond line\n- one\n- two");
   });
 
+  it("keeps the bullet on the line of a list item whose text is in a paragraph", () => {
+    expect(htmlToText("<ul><li><p>First item</p></li><li> <p class=\"x\">Second</p></li></ul>")).toBe("- First item\n- Second");
+  });
+
   it("drops script and style with their content", () => {
     expect(htmlToText("<p>a</p><script>alert(1)</script><style>p{color:red}</style><p>b</p>")).toBe("a\nb");
   });

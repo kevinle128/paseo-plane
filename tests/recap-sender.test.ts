@@ -212,6 +212,49 @@ describe("recap sender", () => {
     expect(all).not.toContain("SECRET-RECAP-TEXT");
   });
 
+  it("retries after a 429 rate limit", async () => {
+    setup((_request, index) => (index === 0 ? { status: 429 } : { status: 200 }));
+    await sender.handle(event());
+    await settle(1_000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("does not let an older recap cancel the retry of a newer one", async () => {
+    setup((request, index) => (index === 0 ? { status: 503 } : { status: 200 }));
+    await sender.handle(event({ text: "new recap", at: "2026-12-14T10:05:00.000Z" }));
+    await settle();
+    await sender.handle(event({ text: "old recap", at: "2026-12-14T10:00:00.000Z" }));
+    await settle(60_000);
+    expect(calls.map((call) => (call.body as { recap: string }).recap)).toEqual(["new recap", "new recap"]);
+  });
+
+  it("sends nothing for a recap whose credential read ends after dispose", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fake = fakeFetch(() => ({ status: 503 }));
+    calls = fake.calls;
+    sender = createRecapSender({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => {
+        await gate;
+        return signedIn;
+      },
+      setTimer: (fn, ms) => {
+        const timer = setTimeout(fn, ms);
+        return () => clearTimeout(timer);
+      },
+      log: (message) => logs.push(message),
+    });
+    const handling = sender.handle(event());
+    sender.dispose();
+    release();
+    await handling;
+    await settle(100_000);
+    expect(calls).toHaveLength(0);
+  });
+
   it("stops every pending retry on dispose", async () => {
     setup(() => ({ status: 503 }));
     await sender.handle(event());
