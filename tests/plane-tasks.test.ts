@@ -397,6 +397,32 @@ describe("account switch", () => {
     await expect(readFile(join(dir, "tasks", "wi-42.json"), "utf8")).resolves.toContain("NT-42");
   });
 
+  it("writes no task file when a clear finishes while the link reads the credential", async () => {
+    let armed = false;
+    const fake = fakeFetch((request) => normalRoutes(request, new URL(request.url)));
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => {
+        const read = signedIn;
+        if (armed) {
+          armed = false;
+          // The sign out clears everything, then a search that still saw the old credential fills the list again.
+          await tasks.clear();
+          await tasks.search(input());
+        }
+        return read;
+      },
+      content: createTaskContent(dir),
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => "git.example.com/vtc/nt",
+    });
+    await tasks.search(input());
+    armed = true;
+    await expect(tasks.link("wi-42")).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
+    await expect(readdir(join(dir, "tasks"))).rejects.toThrow();
+  });
+
   it("refuses a link when a clear starts during its last credential read", async () => {
     let armed = false;
     let reads = 0;

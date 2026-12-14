@@ -247,6 +247,9 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     const { descriptionHtml, credentialId, ...header } = task;
     const text = buildTaskContent(workItemId, header, descriptionHtml);
     await clearing;
+    // A clear that ran while this link read the credential has already deleted the files: writing now would bring
+    // back the task text of the account that signed out.
+    if (clears !== clearsAtStart) throw new SignInRequiredError();
     const write = deps.content.writeContent(workItemId, text, new Date(deps.now()).toISOString(), credentialId);
     const tracked = write.then(
       () => undefined,
