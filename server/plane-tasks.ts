@@ -96,6 +96,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   const writes = new Set<Promise<void>>();
   // Counts the clears, so a link that a clear overlapped can tell that its file is gone.
   let clears = 0;
+  // The clear that is still deleting task files; a link waits for it, so the deletion cannot take its new file.
+  let clearing: Promise<void> = Promise.resolve();
 
   async function credential(): Promise<CredentialFile> {
     const current = await deps.currentCredential();
@@ -244,6 +246,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     if (task.credentialId !== credentialFile.id) throw new Error(SEARCH_AGAIN_TEXT);
     const { descriptionHtml, credentialId, ...header } = task;
     const text = buildTaskContent(workItemId, header, descriptionHtml);
+    await clearing;
     const write = deps.content.writeContent(workItemId, text, new Date(deps.now()).toISOString(), credentialId);
     const tracked = write.then(
       () => undefined,
@@ -259,9 +262,9 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
       writes.delete(tracked);
     }
     // A sign out or a 401 during the write removed the file: the pane must not count as linked without its text.
-    if (clears !== clearsAtStart || (await deps.currentCredential())?.id !== credentialFile.id) {
-      throw new SignInRequiredError();
-    }
+    // The generation is read after the credential, so a clear that starts during that read is seen too.
+    const current = await deps.currentCredential();
+    if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
     return {
       host: credentialFile.origin,
       workspace_slug: task.slug,
@@ -298,8 +301,12 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     clears += 1;
     lookupCache.clear();
     tasks.clear();
-    await Promise.all([...writes]);
-    await deps.content.clearTasks();
+    const run = clearing.then(async () => {
+      await Promise.all([...writes]);
+      await deps.content.clearTasks();
+    });
+    clearing = run.catch(() => undefined);
+    await run;
   }
 
   return { search, link, state, clear };

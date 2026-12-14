@@ -369,6 +369,56 @@ describe("account switch", () => {
     expect(((await linking) as Error).message).toBe(SIGN_IN_REQUIRED_TEXT);
     await expect(readdir(join(dir, "tasks"))).rejects.toThrow();
   });
+
+  it("keeps the file of a link that starts while a clear is still deleting files", async () => {
+    const real = createTaskContent(dir);
+    const slow = {
+      ...real,
+      clearTasks: async () => {
+        await wait(40);
+        return real.clearTasks();
+      },
+    };
+    const fake = fakeFetch((request) => normalRoutes(request, new URL(request.url)));
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => signedIn,
+      content: slow,
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => "git.example.com/vtc/nt",
+    });
+    const clearing = tasks.clear();
+    await tasks.search(input());
+    const linked = await tasks.link("wi-42");
+    await clearing;
+    expect(linked.key).toBe("NT-42");
+    // The pane counts as linked, so its text must still be there for the first turn.
+    await expect(readFile(join(dir, "tasks", "wi-42.json"), "utf8")).resolves.toContain("NT-42");
+  });
+
+  it("refuses a link when a clear starts during its last credential read", async () => {
+    let armed = false;
+    let reads = 0;
+    const fake = fakeFetch((request) => normalRoutes(request, new URL(request.url)));
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => {
+        const read = signedIn;
+        // The first read of a link checks the sign in; the second one follows the write.
+        if (armed && ++reads === 2) void tasks.clear();
+        return read;
+      },
+      content: createTaskContent(dir),
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => "git.example.com/vtc/nt",
+    });
+    await tasks.search(input());
+    armed = true;
+    await expect(tasks.link("wi-42")).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
+    expect(reads).toBe(2);
+  });
 });
 
 describe("a 401 in the middle of a search", () => {

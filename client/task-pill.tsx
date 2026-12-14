@@ -10,21 +10,21 @@ import { badgeTone, shortLink } from "./task-pill-manager";
 
 type State = { title: string; stateName: string; stateGroup: string };
 
-// The last state that was read for each task, so a refresh that fails still shows what was known.
-const lastKnown = new Map<string, State>();
-
 function TaskPopover({ plane, theme }: { plane: PlaneMetadata } & Pick<PluginButtonContentProps, "theme">) {
   const loadState = useRpc(tasksStateRpc);
-  const [state, setState] = useState<State | null>(lastKnown.get(plane.work_item_id) ?? null);
+  // Only the pane metadata is shown until the live read answers: details read for another account or Plane must not
+  // appear after a sign out or an account change.
+  const [state, setState] = useState<State | null>(null);
   // The state is read when the popover opens, so it shows the task as it is now.
   useEffect(() => {
     let live = true;
     loadState({ host: plane.host, workItemId: plane.work_item_id, slug: plane.workspace_slug, projectId: plane.project_id }).then(
       (next) => {
-        lastKnown.set(plane.work_item_id, next);
         if (live) setState(next);
       },
-      () => undefined,
+      () => {
+        if (live) setState(null);
+      },
     );
     return () => {
       live = false;
