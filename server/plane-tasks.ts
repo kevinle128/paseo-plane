@@ -131,12 +131,12 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     }
   }
 
-  async function projectsFor(credentialFile: CredentialFile, remote: string): Promise<Project[]> {
+  // clearsAtStart is the generation read before the credential: a clear after that read already dropped the cache.
+  async function projectsFor(credentialFile: CredentialFile, remote: string, clearsAtStart: number): Promise<Project[]> {
     // Keyed by credential: another account on the same Plane may see other projects.
     const cacheKey = `${credentialFile.id}\n${credentialFile.origin}\n${remote}`;
     const cached = lookupCache.get(cacheKey);
     if (cached && deps.now() - cached.at < LOOKUP_CACHE_MS) return cached.projects;
-    const clearsAtStart = clears;
     const body = await get(
       credentialFile,
       `${credentialFile.origin}/api/v1/users/me/repository-projects/?remote=${encodeURIComponent(remote)}`,
@@ -185,7 +185,9 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     const credentialFile = await credential();
     const remote = await remoteOf(input.cwd);
     if (!remote) throw new Error(NO_PROJECT_TEXT);
-    const projects = await projectsFor(credentialFile, remote);
+    // A clear while the credential or the remote was read: the old session must not reach Plane or the cache.
+    if (clears !== clearsAtStart) throw new SignInRequiredError();
+    const projects = await projectsFor(credentialFile, remote, clearsAtStart);
     if (projects.length === 0) throw new Error(NO_PROJECT_TEXT);
 
     const items: PluginAttachmentItem[] = [];

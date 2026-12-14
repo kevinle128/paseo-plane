@@ -474,6 +474,32 @@ describe("account switch", () => {
     armed = false;
     await expect(tasks.link("wi-42")).rejects.toThrow(SEARCH_AGAIN_TEXT);
   });
+
+  it("sends nothing and caches no lookup when a clear runs while the remote is read", async () => {
+    let clearing: Promise<void> | undefined;
+    let clearOnRead = true;
+    const fake = fakeFetch((request) => normalRoutes(request, new URL(request.url)));
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => signedIn,
+      content: createTaskContent(dir),
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => {
+        if (clearOnRead) {
+          clearOnRead = false;
+          clearing = tasks.clear();
+          await clearing;
+        }
+        return "git.example.com/vtc/nt";
+      },
+    });
+    await expect(tasks.search(input())).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
+    expect(fake.calls).toHaveLength(0);
+    // The next search must look the repository up again instead of reusing a lookup of the cleared session.
+    await tasks.search(input());
+    expect(fake.calls.filter((call) => call.url.includes("repository-projects"))).toHaveLength(1);
+  });
 });
 
 describe("a 401 in the middle of a search", () => {
