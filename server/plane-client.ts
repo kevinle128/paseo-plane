@@ -87,6 +87,9 @@ export function createPlaneClient(deps: PlaneClientDeps = {}) {
       try {
         text = await response.text();
       } catch {
+        // The 401 is the answer that matters: callers inside a transition must see it to drop the credential
+        // there, since the queued cleanup only runs after they return.
+        if (response.status === 401) return { status: 401, contentType: "", text: "" };
         throw new PlaneError(timedOut ? "timeout" : "network");
       }
       return { status: response.status, contentType: response.headers.get("content-type") ?? "", text };

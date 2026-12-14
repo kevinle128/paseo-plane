@@ -372,6 +372,20 @@ describe("cancel and replacement", () => {
     expect((await store.read())?.token).toBe(TOKEN);
   });
 
+  it("answers signed out when Sign in finds its credential rejected and the 401 body never arrives", async () => {
+    await store.write(credential());
+    const fetch = (async () => ({
+      status: 401,
+      headers: new Headers(),
+      text: async () => {
+        throw new Error("connection closed");
+      },
+    })) as unknown as typeof globalThis.fetch;
+    make(fetch);
+    expect(await account.login()).toEqual({ state: "signed_out" });
+    expect(await store.read()).toBeNull();
+  });
+
   it("drops a grant whose start reply arrives after the Plane URL changed", async () => {
     let release: (reply: FakeReply) => void = () => undefined;
     const held = new Promise<FakeReply>((resolve) => {

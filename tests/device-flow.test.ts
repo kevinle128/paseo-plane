@@ -159,8 +159,8 @@ describe("plane client errors", () => {
       fetch: (async () => response) as unknown as typeof fetch,
       onUnauthorized: (id) => unauthorized.push(id),
     });
-    await expect(client.request({ url: "http://x", method: "GET", credentialId: "cred-1" })).rejects.toMatchObject({
-      kind: "network",
+    await expect(client.request({ url: "http://x", method: "GET", credentialId: "cred-1" })).resolves.toMatchObject({
+      status: 401,
     });
     expect(unauthorized).toEqual(["cred-1"]);
   });

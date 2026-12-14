@@ -58,32 +58,53 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
   const [actionError, setActionError] = useState<string | null>(null);
   const savedUrl = settings.values.planeUrl;
   const draft = readUrlDraft(text);
+  // The schema accepts a saved value such as `https://host/`; compare origins so it counts as the typed `https://host`.
+  const saved = readUrlDraft(savedUrl);
+  const savedOrigin = saved.kind === "valid" ? saved.origin : saved.kind === "empty" ? "" : savedUrl;
 
-  // The save runs after a pause in typing and reads the newest settings handle, so a revision that moved
-  // while the user typed does not turn the save into a conflict.
   const latest = useRef(settings);
   latest.current = settings;
+  // The revision the field showed when the user started typing. Saving against it makes a change from another
+  // session that landed meanwhile fail as a conflict instead of being overwritten by a draft typed over the
+  // older value. Null until the next keystroke, also after a failed save, so retyping retries knowingly.
+  const baseRevision = useRef<string | null>(null);
+  // The address this screen saved last: when it lands, its new revision becomes the base for further typing.
+  const ownSave = useRef<string | null>(null);
   const target = draft.kind === "empty" ? "" : draft.kind === "valid" ? draft.origin : null;
   useEffect(() => {
-    if (!edited || target === null || target === savedUrl) return undefined;
+    if (!edited || target === null || target === savedOrigin) return undefined;
     const timer = setTimeout(() => {
-      const current = latest.current;
-      void current.save({ planeUrl: target }, current.revision);
+      const revision = baseRevision.current;
+      if (revision === null) return;
+      ownSave.current = target;
+      void latest.current.save({ planeUrl: target }, revision).then((ok) => {
+        if (!ok && baseRevision.current === revision) baseRevision.current = null;
+      });
     }, SAVE_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [edited, target, savedUrl]);
+  }, [edited, target, savedOrigin]);
+
+  useEffect(() => {
+    if (ownSave.current === null || ownSave.current !== savedUrl) return;
+    ownSave.current = null;
+    if (baseRevision.current !== null) baseRevision.current = settings.revision;
+  }, [savedUrl, settings.revision]);
 
   // Once the field matches the saved address, it follows later changes from other sessions again.
   useEffect(() => {
-    if (edited && target === savedUrl) setEdited(false);
-  }, [edited, target, savedUrl]);
+    if (edited && target === savedOrigin) {
+      baseRevision.current = null;
+      setEdited(false);
+    }
+  }, [edited, target, savedOrigin]);
   useEffect(() => {
-    if (edited || target === savedUrl) return;
+    if (edited || target === savedOrigin) return;
     setText(savedUrl);
     input.current?.replaceText(savedUrl);
-  }, [edited, target, savedUrl]);
+  }, [edited, target, savedOrigin, savedUrl]);
 
   const onChangeText = useCallback((next: string) => {
+    if (baseRevision.current === null) baseRevision.current = latest.current.revision;
     setEdited(true);
     setText(next);
   }, []);
@@ -133,7 +154,7 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
   }, [status.state, login, cancel, logout, setStatus]);
 
   // Sign in needs a saved address that matches what is typed; a pending save would make the daemon see none.
-  const canSignIn = draft.kind === "valid" && draft.origin === savedUrl;
+  const canSignIn = draft.kind === "valid" && draft.origin === savedOrigin;
   // Until the first status read answers, the row does not know whether this is Sign in or Sign out.
   const actionDisabled = busy || query.isPending || (status.state === "signed_out" && !canSignIn);
   const urlError = draft.kind === "invalid" ? PLANE_URL_ERROR : settings.saveError;
