@@ -4,6 +4,8 @@ import type { TaskContent } from "./task-content";
 
 export interface TurnHookDeps {
   currentCredential(): Promise<CredentialFile | null>;
+  /** Changes whenever the cached Plane data is cleared (sign out, another account). */
+  generation(): number;
   content: Pick<TaskContent, "readContent" | "readMarker" | "claimMarker">;
   log(message: string): void;
 }
@@ -23,6 +25,7 @@ export function createTurnContextHook(deps: TurnHookDeps) {
     try {
       const plane = readPlaneMetadata(request.agent.metadata);
       if (!plane) return {};
+      const generation = deps.generation();
       const credential = await deps.currentCredential();
       if (!credential || credential.origin !== plane.host) return {};
       if ((await deps.content.readMarker(request.agent.id)) === plane.work_item_id) return {};
@@ -31,9 +34,13 @@ export function createTurnContextHook(deps: TurnHookDeps) {
         deps.log(`task context missing (agent ${request.agent.id}, ${plane.key})`);
         return {};
       }
+      // A sign out or another account while the text was read: the text belongs to the account that left.
+      const stillCurrent = async () => deps.generation() === generation && (await deps.currentCredential())?.id === credential.id;
+      if (!(await stillCurrent())) return {};
       // The claim comes before the text is returned and is exclusive, so a turn the host stopped waiting for
       // cannot race the next one into sending the text twice.
       if (!(await deps.content.claimMarker(request.agent.id, plane.work_item_id))) return {};
+      if (!(await stillCurrent())) return {};
       deps.log(`task context sent (agent ${request.agent.id}, ${plane.key})`);
       return { appendUserContext: content };
     } catch {

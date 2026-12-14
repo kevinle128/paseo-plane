@@ -58,6 +58,61 @@ const gated = () => {
   return { gate, release: () => release() };
 };
 
+/** A host that acknowledges `setMetadata` first and publishes the metadata `paneMetadata` reads only on `flush`. */
+function slowHost() {
+  const published = new Map<string, Record<string, unknown>>();
+  const waiting: (() => void)[] = [];
+  const paneMetadata = (pane: { agentId: string | null; draftId: string | null }) => published.get(pane.agentId ?? `draft:${pane.draftId}`) ?? {};
+  let clock = 0;
+  const rpc = vi.fn(async (_contract: unknown, input: { workItemId: string }) => planeFor(Number(input.workItemId.slice(3))));
+  const source = createTaskSource({ rpc: rpc as never, paneMetadata: paneMetadata as never }, () => clock);
+  const pick = (pane: PaneId, n: number) => {
+    const wrapper = {
+      agent: { metadata: {} },
+      setMetadata: vi.fn(async (patch: Record<string, unknown>) => {
+        waiting.push(() => published.set(pane.agentId ?? `draft:${pane.draftId}`, patch));
+      }),
+    };
+    return { promise: source.onSelect?.({ item: { id: `wi-${n}` } as never, composer: wrapper as never, pane: pane as never }), wrapper };
+  };
+  return { pick, flush: () => waiting.splice(0).forEach((publish) => publish()), published, advance: (ms: number) => (clock += ms), rpc };
+}
+
+describe("a host that acknowledges the write before it publishes the metadata", () => {
+  it("still refuses the second queued pick and keeps the first link", async () => {
+    const host = slowHost();
+    const one = host.pick(running("a1"), 1);
+    const two = host.pick(running("a1"), 2);
+    await one.promise;
+    await expect(two.promise).rejects.toThrow(LINKED(1));
+    expect(two.wrapper.setMetadata).not.toHaveBeenCalled();
+    host.flush();
+    expect(host.published.get("a1")).toEqual({ plane: planeFor(1) });
+  });
+
+  it("hands over to the host once it shows a task, even a different one", async () => {
+    const host = slowHost();
+    await host.pick(running("a1"), 1).promise;
+    host.published.set("a1", { plane: planeFor(9) });
+    await expect(host.pick(running("a1"), 3).promise).rejects.toThrow(LINKED(9));
+  });
+
+  it("forgets a link the host never shows after a while", async () => {
+    const host = slowHost();
+    await host.pick(running("a1"), 1).promise;
+    host.advance(31_000);
+    await host.pick(running("a1"), 2).promise;
+    expect(host.rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps panes apart", async () => {
+    const host = slowHost();
+    await host.pick(running("a1"), 1).promise;
+    await host.pick(running("a2"), 2).promise;
+    expect(host.rpc).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("task source", () => {
   it("describes the picker of mockup screen 1", () => {
     const { source } = setup();

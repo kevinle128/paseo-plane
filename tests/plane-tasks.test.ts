@@ -502,6 +502,60 @@ describe("account switch", () => {
   });
 });
 
+describe("a clear during a search", () => {
+  it("sends no further request with the old credential", async () => {
+    let release: (reply: FakeReply) => void = () => undefined;
+    const held = new Promise<FakeReply>((resolve) => (release = resolve));
+    const second = { ...project, project_id: "p-2", identifier: "AB" };
+    const fake = fakeFetch((request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/users/me/repository-projects/") return held;
+      return { status: 200, body: { results: [workItem(1)] } };
+    });
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => signedIn,
+      content: createTaskContent(dir),
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => "git.example.com/vtc/nt",
+    });
+    const search = tasks.search(input());
+    await wait(5);
+    await tasks.clear();
+    release({ status: 200, body: [project, second] });
+    await expect(search).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
+    expect(fake.calls.filter((call) => call.url.includes("work-items"))).toHaveLength(0);
+  });
+
+  it("stops between pages", async () => {
+    let pages = 0;
+    let release: (reply: FakeReply) => void = () => undefined;
+    const held = new Promise<FakeReply>((resolve) => (release = resolve));
+    const fake = fakeFetch((request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/users/me/repository-projects/") return { status: 200, body: [project] };
+      pages += 1;
+      if (pages === 1) return held;
+      return { status: 200, body: { results: [workItem(pages)], next_cursor: `c${pages}`, next_page_results: true } };
+    });
+    tasks = createPlaneTasks({
+      client: createPlaneClient({ fetch: fake.fetch }),
+      currentCredential: async () => signedIn,
+      content: createTaskContent(dir),
+      now: () => now,
+      log: () => undefined,
+      readRemote: async () => "git.example.com/vtc/nt",
+    });
+    const search = tasks.search(input());
+    await wait(5);
+    await tasks.clear();
+    release({ status: 200, body: { results: [workItem(1)], next_cursor: "c1", next_page_results: true } });
+    await expect(search).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
+    expect(pages).toBe(1);
+  });
+});
+
 describe("a 401 in the middle of a search", () => {
   it("stops, drops the rows of the projects before it and asks to sign in", async () => {
     const second = { ...project, project_id: "p-2", identifier: "AB" };

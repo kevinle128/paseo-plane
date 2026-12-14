@@ -96,7 +96,7 @@ export default function contribute(server: PluginServerContext): () => void {
   try {
     removeTurnHook = server.addHook(
       "agent.turn.request",
-      createTurnContextHook({ currentCredential: () => account.currentCredential(), content, log }),
+      createTurnContextHook({ currentCredential: () => account.currentCredential(), generation: () => tasks.generation(), content, log }),
     );
   } catch {
     log("this Paseo has no agent.turn.request hook; panes get no task context");

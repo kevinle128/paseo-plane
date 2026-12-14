@@ -99,6 +99,11 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   // The clear that is still deleting task files; a link waits for it, so the deletion cannot take its new file.
   let clearing: Promise<void> = Promise.resolve();
 
+  /** Stops a search that a clear overlapped. */
+  function ensureSame(clearsAtStart: number): void {
+    if (clears !== clearsAtStart) throw new SignInRequiredError();
+  }
+
   async function credential(): Promise<CredentialFile> {
     const current = await deps.currentCredential();
     if (!current) throw new SignInRequiredError();
@@ -133,6 +138,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
 
   // clearsAtStart is the generation read before the credential: a clear after that read already dropped the cache.
   async function projectsFor(credentialFile: CredentialFile, remote: string, clearsAtStart: number): Promise<Project[]> {
+    ensureSame(clearsAtStart);
     // Keyed by credential: another account on the same Plane may see other projects.
     const cacheKey = `${credentialFile.id}\n${credentialFile.origin}\n${remote}`;
     const cached = lookupCache.get(cacheKey);
@@ -157,11 +163,13 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     return `${base}?${parts.join("&")}`;
   }
 
-  async function projectItems(credentialFile: CredentialFile, project: Project, query: string) {
+  async function projectItems(credentialFile: CredentialFile, project: Project, query: string, clearsAtStart: number) {
     const items: z.infer<typeof WorkItem>[] = [];
     let cursor: string | null = null;
     const seen = new Set<string>();
     for (let pages = 1; ; pages += 1) {
+      // A clear since the search began: the old credential sends no further request.
+      ensureSame(clearsAtStart);
       const body = await get(credentialFile, listUrl(credentialFile, project, query, cursor));
       const page = WorkItemPage.safeParse(body);
       if (!page.success) throw new Error(PLANE_UNREACHABLE_TEXT);
@@ -197,7 +205,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     for (const project of projects) {
       let listed;
       try {
-        listed = await projectItems(credentialFile, project, input.query.trim());
+        listed = await projectItems(credentialFile, project, input.query.trim(), clearsAtStart);
       } catch (error) {
         // A 401 ends the search: the rows of the projects before it are dropped with it.
         if (error instanceof SignInRequiredError) throw error;
@@ -319,7 +327,10 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     await run;
   }
 
-  return { search, link, state, clear };
+  /** Counts the clears: a change tells a holder of old Plane data that the account may have changed. */
+  const generation = () => clears;
+
+  return { search, link, state, clear, generation };
 }
 
 export type PlaneTasks = ReturnType<typeof createPlaneTasks>;

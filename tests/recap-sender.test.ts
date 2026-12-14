@@ -51,6 +51,14 @@ function setup(handler: (request: FakeRequest, index: number) => FakeReply | Pro
   });
 }
 
+/** The handler now lasts as long as the send, so a test starts it and lets the fake clock run. */
+const fire = (payload: unknown) => {
+  const done = sender.handle(payload);
+  pending.push(done);
+  return done;
+};
+let pending: Promise<void>[];
+
 const settle = async (ms = 0) => {
   await vi.advanceTimersByTimeAsync(ms);
 };
@@ -59,6 +67,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   signedIn = credential;
   logs = [];
+  pending = [];
 });
 afterEach(() => {
   sender?.dispose();
@@ -68,7 +77,7 @@ afterEach(() => {
 describe("recap sender", () => {
   it("sends one POST with the exact path, key and body", async () => {
     setup(() => ({ status: 200, body: { stored: true } }));
-    await sender.handle(event());
+    void fire(event());
     await settle();
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({
@@ -81,34 +90,34 @@ describe("recap sender", () => {
 
   it("sends nothing without plane metadata, with invalid metadata, when signed out, or for another host", async () => {
     setup(() => ({ status: 200 }));
-    await sender.handle(event({ metadata: {} }));
-    await sender.handle(event({ metadata: { plane: { key: "NT-1" } } }));
-    await sender.handle(event({ metadata: { plane: { ...plane, host: "https://other.example.com" } } }));
+    void fire(event({ metadata: {} }));
+    void fire(event({ metadata: { plane: { key: "NT-1" } } }));
+    void fire(event({ metadata: { plane: { ...plane, host: "https://other.example.com" } } }));
     signedIn = null;
-    await sender.handle(event());
+    void fire(event());
     await settle(100_000);
     expect(calls).toHaveLength(0);
   });
 
   it("ignores a payload of another shape with one log line", async () => {
     setup(() => ({ status: 200 }));
-    await sender.handle({ agent: { id: 3 }, recap: "x" });
-    await sender.handle(event({ text: "" }));
-    await sender.handle(event({ at: "not a time" }));
+    void fire({ agent: { id: 3 }, recap: "x" });
+    void fire(event({ text: "" }));
+    void fire(event({ at: "not a time" }));
     expect(calls).toHaveLength(0);
     expect(logs).toEqual(["recap event ignored (unexpected shape)"]);
   });
 
   it("cuts a recap at the length Plane accepts", async () => {
     setup(() => ({ status: 200 }));
-    await sender.handle(event({ text: "x".repeat(25_000) }));
+    void fire(event({ text: "x".repeat(25_000) }));
     await settle();
     expect((calls[0]?.body as { recap: string }).recap).toHaveLength(20_000);
   });
 
   it("retries after a 503 and stops on success", async () => {
     setup((_request, index) => (index === 0 ? { status: 503 } : { status: 200 }));
-    await sender.handle(event());
+    void fire(event());
     await settle();
     expect(calls).toHaveLength(1);
     await settle(1_000);
@@ -119,14 +128,14 @@ describe("recap sender", () => {
 
   it("retries after a network failure", async () => {
     setup((_request, index) => (index === 0 ? (new TypeError(`down ${TOKEN}`) as unknown as FakeReply) : { status: 200 }));
-    await sender.handle(event());
+    void fire(event());
     await settle(1_000);
     expect(calls).toHaveLength(2);
   });
 
   it("gives up after three retries with one log line", async () => {
     setup(() => ({ status: 503 }));
-    await sender.handle(event());
+    void fire(event());
     await settle(1_000 + 5_000 + 25_000 + 1);
     expect(calls).toHaveLength(4);
     await settle(100_000);
@@ -137,7 +146,7 @@ describe("recap sender", () => {
   it("does not retry a 400, a 404 or a 409", async () => {
     for (const status of [400, 404, 409]) {
       setup(() => ({ status }));
-      await sender.handle(event());
+      void fire(event());
       await settle(60_000);
       expect(calls).toHaveLength(1);
     }
@@ -145,7 +154,7 @@ describe("recap sender", () => {
 
   it("reports a 401 for the credential that made the request and does not retry", async () => {
     setup(() => ({ status: 401 }));
-    await sender.handle(event());
+    void fire(event());
     await settle(60_000);
     expect(onUnauthorized).toHaveBeenCalledWith("c1");
     expect(calls).toHaveLength(1);
@@ -153,32 +162,32 @@ describe("recap sender", () => {
 
   it("does not retry a redirect", async () => {
     setup(() => ({ status: 302, headers: { location: "https://elsewhere.example" } }));
-    await sender.handle(event());
+    void fire(event());
     await settle(60_000);
     expect(calls).toHaveLength(1);
   });
 
   it("lets a newer recap of the same agent cancel the retry of an older one", async () => {
     setup((request, index) => (index === 0 ? { status: 503 } : { status: 200 }));
-    await sender.handle(event({ text: "old recap", at: "2026-12-14T10:00:00.000Z" }));
+    void fire(event({ text: "old recap", at: "2026-12-14T10:00:00.000Z" }));
     await settle();
-    await sender.handle(event({ text: "new recap", at: "2026-12-14T10:05:00.000Z" }));
+    void fire(event({ text: "new recap", at: "2026-12-14T10:05:00.000Z" }));
     await settle(60_000);
     expect(calls.map((call) => (call.body as { recap: string }).recap)).toEqual(["old recap", "new recap"]);
   });
 
   it("keeps recaps of different agents apart", async () => {
     setup((request, index) => (index === 0 ? { status: 503 } : { status: 200 }));
-    await sender.handle(event({ id: "a1" }));
+    void fire(event({ id: "a1" }));
     await settle();
-    await sender.handle(event({ id: "a2" }));
+    void fire(event({ id: "a2" }));
     await settle(1_000);
     expect(calls).toHaveLength(3);
   });
 
   it("drops the retry when the user signs out during the wait", async () => {
     setup(() => ({ status: 503 }));
-    await sender.handle(event());
+    void fire(event());
     await settle();
     signedIn = null;
     await settle(60_000);
@@ -187,7 +196,7 @@ describe("recap sender", () => {
 
   it("drops the retry when another account signs in during the wait", async () => {
     setup(() => ({ status: 503 }));
-    await sender.handle(event());
+    void fire(event());
     await settle();
     signedIn = { ...credential, id: "c2", token: "other" };
     await settle(60_000);
@@ -196,8 +205,9 @@ describe("recap sender", () => {
 
   it("never throws, and never logs the token, the recap or the body", async () => {
     setup(() => new TypeError(`boom ${TOKEN} ${RECAP}`) as unknown as FakeReply);
-    await expect(sender.handle(event())).resolves.toBeUndefined();
+    const done = sender.handle(event());
     await settle(100_000);
+    await expect(done).resolves.toBeUndefined();
     const failing = createRecapSender({
       client: createPlaneClient({ fetch: (async () => new Response("")) as never }),
       currentCredential: async () => {
@@ -212,18 +222,55 @@ describe("recap sender", () => {
     expect(all).not.toContain("SECRET-RECAP-TEXT");
   });
 
-  it("retries after a 429 rate limit", async () => {
-    setup((_request, index) => (index === 0 ? { status: 429 } : { status: 200 }));
-    await sender.handle(event());
+  it("does not retry a 429", async () => {
+    setup(() => ({ status: 429 }));
+    void fire(event());
+    await settle(60_000);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the handler pending until the send and its retries are over, so a shutdown drain waits", async () => {
+    setup((_request, index) => (index === 0 ? { status: 503 } : { status: 200 }));
+    let done = false;
+    void fire(event()).then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
     await settle(1_000);
     expect(calls).toHaveLength(2);
+    expect(done).toBe(true);
+  });
+
+  it("starts no retry timer for a recap that was cancelled during its request", async () => {
+    let release: (reply: FakeReply) => void = () => undefined;
+    const held = new Promise<FakeReply>((resolve) => (release = resolve));
+    const timers: number[] = [];
+    const fake = fakeFetch(() => held);
+    calls = fake.calls;
+    sender = createRecapSender({
+      client: createPlaneClient({ fetch: fake.fetch, timeoutMs: 10_000 }),
+      currentCredential: async () => signedIn,
+      setTimer: (fn, ms) => {
+        timers.push(ms);
+        const timer = setTimeout(fn, ms);
+        return () => clearTimeout(timer);
+      },
+      log: () => undefined,
+    });
+    const done = sender.handle(event());
+    await settle();
+    sender.dispose();
+    release({ status: 503 });
+    await done;
+    expect(timers).toEqual([]);
   });
 
   it("does not let an older recap cancel the retry of a newer one", async () => {
     setup((request, index) => (index === 0 ? { status: 503 } : { status: 200 }));
-    await sender.handle(event({ text: "new recap", at: "2026-12-14T10:05:00.000Z" }));
+    void fire(event({ text: "new recap", at: "2026-12-14T10:05:00.000Z" }));
     await settle();
-    await sender.handle(event({ text: "old recap", at: "2026-12-14T10:00:00.000Z" }));
+    void fire(event({ text: "old recap", at: "2026-12-14T10:00:00.000Z" }));
     await settle(60_000);
     expect(calls.map((call) => (call.body as { recap: string }).recap)).toEqual(["new recap", "new recap"]);
   });
@@ -257,7 +304,7 @@ describe("recap sender", () => {
 
   it("stops every pending retry on dispose", async () => {
     setup(() => ({ status: 503 }));
-    await sender.handle(event());
+    void fire(event());
     await settle();
     sender.dispose();
     await settle(100_000);

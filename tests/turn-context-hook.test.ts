@@ -29,17 +29,19 @@ const credential: CredentialFile = {
 let dir: string;
 let logs: string[];
 let signedIn: CredentialFile | null;
+let generation = 0;
 
 const request = (agentId: string, metadata: Record<string, unknown> = { plane }) =>
   ({ request: { agent: { id: agentId, metadata } } }) as never;
 
 function hook(content = createTaskContent(dir)) {
-  return createTurnContextHook({ currentCredential: async () => signedIn, content, log: (m) => logs.push(m) });
+  return createTurnContextHook({ currentCredential: async () => signedIn, generation: () => generation, content, log: (m) => logs.push(m) });
 }
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "paseo-plane-turn-"));
   logs = [];
+  generation = 0;
   signedIn = credential;
   await createTaskContent(dir).writeContent("wi-42", CONTENT, "2026-12-14T00:00:00.000Z", "c1");
 });
@@ -104,6 +106,30 @@ describe("turn context hook", () => {
     const run = hook();
     const results = await Promise.all(Array.from({ length: 8 }, () => run(request("a1"))));
     expect(results.filter((result) => result.appendUserContext !== undefined)).toHaveLength(1);
+  });
+
+  it("sends nothing when a sign out clears the data while the text is being read", async () => {
+    const slow = createTaskContent(dir);
+    const original = slow.readContent;
+    slow.readContent = async (id, credentialId) => {
+      const text = await original(id, credentialId);
+      generation += 1;
+      signedIn = null;
+      return text;
+    };
+    expect(await hook(slow)(request("a1"))).toEqual({});
+    expect(await createTaskContent(dir).readMarker("a1")).toBeNull();
+  });
+
+  it("returns nothing when the clear happens during the claim", async () => {
+    const racing = createTaskContent(dir);
+    const claim = racing.claimMarker;
+    racing.claimMarker = async (agentId, workItemId) => {
+      const won = await claim(agentId, workItemId);
+      generation += 1;
+      return won;
+    };
+    expect(await hook(racing)(request("a1"))).toEqual({});
   });
 
   it("does not send a text that was written for another credential", async () => {

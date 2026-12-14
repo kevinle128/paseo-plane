@@ -53,8 +53,7 @@ export function createRecapSender(deps: RecapSenderDeps) {
         credentialId: credential.id,
       });
       if (response.status >= 200 && response.status < 300) return true;
-      // Rate limits pass like a server error, so a burst of recaps is retried later instead of dropped.
-      if (response.status === 429 || response.status >= 500) return false;
+      if (response.status >= 500) return false;
       deps.log(`recap not accepted (agent ${agentId}, HTTP ${response.status})`);
       return true;
     } catch (error) {
@@ -78,6 +77,8 @@ export function createRecapSender(deps: RecapSenderDeps) {
 
   async function run(job: Job, credential: CredentialFile, agentId: string, slug: string, body: unknown): Promise<void> {
     for (let tries = 0; ; tries += 1) {
+      // Checked first, so a recap that was cancelled during its request never starts a retry timer.
+      if (job.cancelled) return;
       if (tries > 0) {
         const delay = RETRY_DELAYS_MS[tries - 1];
         if (delay === undefined) {
@@ -120,7 +121,8 @@ export function createRecapSender(deps: RecapSenderDeps) {
       const job: Job = { cancelled: false, at, wake: () => undefined };
       jobs.set(agent.id, job);
       const body = { work_item_id: plane.work_item_id, recap: recap.text.slice(0, MAX_RECAP_CHARACTERS), recap_at: recap.at };
-      void run(job, credential, agent.id, plane.workspace_slug, body)
+      // Awaited, so Paseo's shutdown drain waits for the send; the request timeouts and the retry schedule bound it.
+      await run(job, credential, agent.id, plane.workspace_slug, body)
         .catch(() => deps.log(`recap not sent (agent ${agent.id}, error)`))
         .finally(() => {
           if (jobs.get(agent.id) === job) jobs.delete(agent.id);
