@@ -1,8 +1,11 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import pkg from "./package.json";
 import { createAccount } from "./server/account";
 import { ensureDataDir, resolveDataDir } from "./server/data-dir";
+import { createOpenHook } from "./server/open-hook";
+import { createSkills } from "./server/skills";
 import { createStore } from "./server/store";
-import { cancelRpc, loginRpc, logoutRpc, statusRpc } from "./shared/rpc";
+import { cancelRpc, loginRpc, logoutRpc, skillsGetRpc, statusRpc } from "./shared/rpc";
 import { connection, parsePlaneUrl } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext): () => void {
@@ -30,17 +33,39 @@ export default function contribute(server: PluginServerContext): () => void {
     },
   );
   const guarded =
-    <Input, Output>(run: () => Promise<Output>) =>
-    async (_input: Input): Promise<Output> => {
+    <Input, Output>(run: (input: Input) => Promise<Output>) =>
+    async (input: Input): Promise<Output> => {
       const failure = await ready;
       if (failure) throw failure;
-      return run();
+      return run(input);
     };
 
   server.handle(statusRpc, guarded(() => account.status()));
   server.handle(loginRpc, guarded(() => account.login()));
   server.handle(cancelRpc, guarded(() => account.cancel()));
   server.handle(logoutRpc, guarded(() => account.logout()));
+
+  const log = (message: string) => console.error(message);
+  // The open hook reads local files only. It must not wait for `ready`: an agent can open before the data
+  // directory exists, and then simply gets no server.
+  const open = createOpenHook({
+    currentCredential: () => account.currentCredential(),
+    mcpUrl: (credential) => account.mcpUrl(credential),
+    log,
+  });
+  // A sign out, a new sign-in or a revoked key leaves panes with a key that no longer works.
+  account.onCleared(open.clear);
+  const removeOpenHook = server.addHook("agent.open.before", open.hook);
+
+  const skills = createSkills({
+    client: account.client,
+    currentCredential: () => account.currentCredential(),
+    mcpUrl: (credential) => account.mcpUrl(credential),
+    attached: open.attached,
+    version: pkg.version,
+    log,
+  });
+  server.handle(skillsGetRpc, guarded(skills));
 
   const unsubscribe = settings.subscribe(() => {
     void account.syncUrl().catch(() => console.error("settings change handling failed"));
@@ -49,6 +74,7 @@ export default function contribute(server: PluginServerContext): () => void {
   return () => {
     lifetime.abort();
     account.dispose();
+    removeOpenHook();
     void Promise.resolve(unsubscribe()).catch(() => undefined);
   };
 }

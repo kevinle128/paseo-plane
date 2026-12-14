@@ -6,3 +6,5 @@ export const URL_REQUIRED_TEXT = "Enter the Plane URL first.";
 export const ERROR_EXPIRED = "The code expired. Sign in again.";
 export const ERROR_DENIED = "Sign-in was canceled on the Plane page.";
 export const ERROR_FAILED = "Sign-in failed. Try again.";
+export const NO_PLANE_TOOLS_TEXT = "This pane has no Plane tools. Open a new pane to use /new-plane-task.";
+export const SKILL_UNAVAILABLE_TEXT = "Plane could not return the skill.";
