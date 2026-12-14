@@ -22,6 +22,9 @@ export function createTaskContent(dir: string) {
 
   const taskFile = (workItemId: string) => (SAFE_ID.test(workItemId) ? join(tasksDir, `${workItemId}.json`) : null);
   const markerFile = (agentId: string) => (SAFE_ID.test(agentId) ? join(sentDir, agentId) : null);
+  // Claims of one agent run one after the other: replacing the marker of another task is a read then a write, and
+  // two overlapping turns must not both see the old task and both send the new one.
+  const claims = new Map<string, Promise<unknown>>();
 
   async function readText(file: string): Promise<string | null> {
     try {
@@ -70,6 +73,17 @@ export function createTaskContent(dir: string) {
   async function claimMarker(agentId: string, workItemId: string): Promise<boolean> {
     const file = markerFile(agentId);
     if (!file) throw new Error("invalid agent id");
+    const previous = claims.get(agentId) ?? Promise.resolve();
+    const run = previous.then(() => claimOnce(agentId, file, workItemId));
+    const settled = run.catch(() => undefined);
+    claims.set(agentId, settled);
+    void settled.then(() => {
+      if (claims.get(agentId) === settled) claims.delete(agentId);
+    });
+    return run;
+  }
+
+  async function claimOnce(agentId: string, file: string, workItemId: string): Promise<boolean> {
     await mkdir(sentDir, { recursive: true, mode: 0o700 });
     try {
       const handle = await open(file, "wx", 0o600);

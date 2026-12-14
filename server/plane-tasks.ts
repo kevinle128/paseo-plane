@@ -11,6 +11,8 @@ import type { TaskContent } from "./task-content";
 
 const LOOKUP_CACHE_MS = 30_000;
 const MAX_ITEMS_PER_PROJECT = 500;
+// A server that keeps answering "more" with empty pages must not keep the picker busy forever.
+const MAX_PAGES_PER_PROJECT = 20;
 const MAX_DESCRIPTION_CHARS = 20_000;
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
 
@@ -92,6 +94,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   const tasks = new Map<string, TaskRecord>();
   // Link writes that have not finished; a clear waits for them so no file appears after it.
   const writes = new Set<Promise<void>>();
+  // Counts the clears, so a link that a clear overlapped can tell that its file is gone.
+  let clears = 0;
 
   async function credential(): Promise<CredentialFile> {
     const current = await deps.currentCredential();
@@ -126,7 +130,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   }
 
   async function projectsFor(credentialFile: CredentialFile, remote: string): Promise<Project[]> {
-    const cacheKey = `${credentialFile.origin}\n${remote}`;
+    // Keyed by credential: another account on the same Plane may see other projects.
+    const cacheKey = `${credentialFile.id}\n${credentialFile.origin}\n${remote}`;
     const cached = lookupCache.get(cacheKey);
     if (cached && deps.now() - cached.at < LOOKUP_CACHE_MS) return cached.projects;
     const body = await get(
@@ -151,7 +156,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   async function projectItems(credentialFile: CredentialFile, project: Project, query: string) {
     const items: z.infer<typeof WorkItem>[] = [];
     let cursor: string | null = null;
-    for (;;) {
+    const seen = new Set<string>();
+    for (let pages = 1; ; pages += 1) {
       const body = await get(credentialFile, listUrl(credentialFile, project, query, cursor));
       const page = WorkItemPage.safeParse(body);
       if (!page.success) throw new Error(PLANE_UNREACHABLE_TEXT);
@@ -161,6 +167,11 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
         return items.slice(0, MAX_ITEMS_PER_PROJECT);
       }
       if (!page.data.next_page_results || !page.data.next_cursor) return items;
+      if (seen.has(page.data.next_cursor) || pages >= MAX_PAGES_PER_PROJECT) {
+        deps.log("task list paging stopped for a project");
+        return items;
+      }
+      seen.add(page.data.next_cursor);
       cursor = page.data.next_cursor;
     }
   }
@@ -225,6 +236,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   }
 
   async function link(workItemId: string): Promise<PlaneMetadata> {
+    const clearsAtStart = clears;
     const credentialFile = await credential();
     const task = tasks.get(workItemId);
     if (!task) throw new Error(SEARCH_AGAIN_TEXT);
@@ -246,6 +258,10 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     } finally {
       writes.delete(tracked);
     }
+    // A sign out or a 401 during the write removed the file: the pane must not count as linked without its text.
+    if (clears !== clearsAtStart || (await deps.currentCredential())?.id !== credentialFile.id) {
+      throw new SignInRequiredError();
+    }
     return {
       host: credentialFile.origin,
       workspace_slug: task.slug,
@@ -257,8 +273,10 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     };
   }
 
-  async function state(input: { workItemId: string; slug: string; projectId: string }) {
+  async function state(input: { host: string; workItemId: string; slug: string; projectId: string }) {
     const credentialFile = await credential();
+    // A task linked on another Plane is not read from this one, even when the ids match.
+    if (input.host !== credentialFile.origin) throw new Error(PLANE_UNREACHABLE_TEXT);
     if (![input.workItemId, input.slug, input.projectId].every((part) => SAFE_SEGMENT.test(part))) {
       throw new Error(PLANE_UNREACHABLE_TEXT);
     }
@@ -277,6 +295,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
    * writes that are still running, so none appears after the clear.
    */
   async function clear(): Promise<void> {
+    clears += 1;
     lookupCache.clear();
     tasks.clear();
     await Promise.all([...writes]);

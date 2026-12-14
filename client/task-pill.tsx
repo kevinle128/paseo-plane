@@ -19,7 +19,7 @@ function TaskPopover({ plane, theme }: { plane: PlaneMetadata } & Pick<PluginBut
   // The state is read when the popover opens, so it shows the task as it is now.
   useEffect(() => {
     let live = true;
-    loadState({ workItemId: plane.work_item_id, slug: plane.workspace_slug, projectId: plane.project_id }).then(
+    loadState({ host: plane.host, workItemId: plane.work_item_id, slug: plane.workspace_slug, projectId: plane.project_id }).then(
       (next) => {
         lastKnown.set(plane.work_item_id, next);
         if (live) setState(next);
@@ -29,7 +29,7 @@ function TaskPopover({ plane, theme }: { plane: PlaneMetadata } & Pick<PluginBut
     return () => {
       live = false;
     };
-  }, [loadState, plane.work_item_id, plane.workspace_slug, plane.project_id]);
+  }, [loadState, plane.host, plane.work_item_id, plane.workspace_slug, plane.project_id]);
 
   const colors = theme.colors;
   const styles = useMemo(

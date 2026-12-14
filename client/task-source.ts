@@ -16,6 +16,9 @@ const pending = new WeakMap<PluginComposer, Promise<void>>();
 export function createTaskSource(client: Pick<PluginClientContext, "rpc" | "composers">): AttachmentSource {
   // The host hands out a new composer object for each selection, so the object cannot tell whether two picks
   // belong to one pane. The live composer of the focused pane can: it is read again before the write.
+  // Picks from different composer wrappers run one after the other: a wrapper is no stable pane id, so the next
+  // pick may only check the live pane after the previous metadata write has settled.
+  let queue: Promise<void> = Promise.resolve();
   const linkedNow = (composer: PluginComposer): boolean => {
     if (readPlaneMetadata(composer.agent.metadata)) return true;
     try {
@@ -38,16 +41,17 @@ export function createTaskSource(client: Pick<PluginClientContext, "rpc" | "comp
     onSelect({ item, composer }) {
       const inFlight = pending.get(composer);
       if (inFlight) return inFlight;
-      const run = (async () => {
+      const run = queue.then(async () => {
         if (linkedNow(composer)) return;
         const plane = await client.rpc(tasksLinkRpc, { workItemId: item.id });
         // Another pick for this pane may have finished while the link was made; the first one stays.
         if (linkedNow(composer)) return;
         await composer.setMetadata({ plane });
-      })().finally(() => {
+      }).finally(() => {
         pending.delete(composer);
       });
       pending.set(composer, run);
+      queue = run.catch(() => undefined);
       return run;
     },
     menuItem(composer) {

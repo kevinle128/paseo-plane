@@ -22,7 +22,12 @@ export const tasksLinkRpc = defineRpc({
 /** The live title and state of a linked task, for the popover. */
 export const tasksStateRpc = defineRpc({
   name: "tasks.state",
-  input: z.object({ workItemId: z.string().min(1), slug: z.string().min(1), projectId: z.string().min(1) }),
+  input: z.object({
+    host: z.string().min(1),
+    workItemId: z.string().min(1),
+    slug: z.string().min(1),
+    projectId: z.string().min(1),
+  }),
   output: z.object({
     title: z.string(),
     stateName: z.string(),

@@ -182,6 +182,14 @@ describe("task content files", () => {
     expect(await content.claimMarker("a1", "wi-42")).toBe(false);
   });
 
+  it("lets one of two overlapping claims replace the marker of another task", async () => {
+    const content = createTaskContent(dir);
+    await content.claimMarker("a1", "wi-old");
+    const results = await Promise.all([content.claimMarker("a1", "wi-42"), content.claimMarker("a1", "wi-42")]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await content.readMarker("a1")).toBe("wi-42");
+  });
+
   it("reads a damaged content file as missing", async () => {
     await writeFile(join(dir, "tasks", "wi-42.json"), "{broken");
     await chmod(join(dir, "tasks", "wi-42.json"), 0o600);

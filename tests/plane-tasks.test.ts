@@ -128,7 +128,8 @@ describe("search", () => {
     setup((request, url) => {
       if (url.pathname !== LIST) return normalRoutes(request, url);
       const results = Array.from({ length: 100 }, (_, i) => workItem(i + 1));
-      return { status: 200, body: { results, next_cursor: "more", next_page_results: true } };
+      const page = Number(url.searchParams.get("cursor")?.split(":")[1] ?? 0) + 1;
+      return { status: 200, body: { results, next_cursor: `100:${page}:0`, next_page_results: true } };
     });
     const result = await tasks.search(input());
     expect(result.items).toHaveLength(500);
@@ -199,12 +200,36 @@ describe("search", () => {
   });
 
   it("always sends the saved origin, never an address from the data", async () => {
+    const cursor = "https://evil.example/x";
     setup((request, url) => {
-      if (url.pathname === LIST) return { status: 200, body: { results: [workItem(1)], next_cursor: "https://evil.example/x", next_page_results: false } };
+      if (url.pathname === LIST && url.searchParams.get("cursor") === null) {
+        return { status: 200, body: { results: [workItem(1)], next_cursor: cursor, next_page_results: true } };
+      }
+      if (url.pathname === LIST) return { status: 200, body: { results: [workItem(2)], next_page_results: false } };
       return normalRoutes(request, url);
     });
     await tasks.search(input());
-    expect(calls.every((call) => call.url.startsWith(API))).toBe(true);
+    const pages = calls.filter((call) => new URL(call.url).pathname === LIST);
+    expect(pages).toHaveLength(2);
+    expect(new URL(pages[1]!.url).searchParams.get("cursor")).toBe(cursor);
+    expect(calls.every((call) => new URL(call.url).origin === API)).toBe(true);
+  });
+
+  it("stops paging when the server repeats a cursor on empty pages", async () => {
+    setup((request, url) => {
+      if (url.pathname === LIST) return { status: 200, body: { results: [], next_cursor: "100:1:0", next_page_results: true } };
+      return normalRoutes(request, url);
+    });
+    expect((await tasks.search(input())).items).toEqual([]);
+    expect(calls.filter((call) => new URL(call.url).pathname === LIST)).toHaveLength(2);
+  });
+
+  it("does not reuse the project lookup of another account on the same Plane", async () => {
+    setup(normalRoutes);
+    await tasks.search(input());
+    signedIn = { ...credential, id: "cred-2", token: "other_token" };
+    await tasks.search(input());
+    expect(calls.filter((call) => call.url.includes("repository-projects"))).toHaveLength(2);
   });
 });
 
@@ -337,10 +362,11 @@ describe("account switch", () => {
       readRemote: async () => "git.example.com/vtc/nt",
     });
     await tasks.search(input());
-    const linking = tasks.link("wi-42");
+    const linking = tasks.link("wi-42").catch((error: unknown) => error);
     await wait(5);
     await tasks.clear();
-    await linking;
+    // The file is gone, so the pane must not be linked: the user picks again after signing in.
+    expect(((await linking) as Error).message).toBe(SIGN_IN_REQUIRED_TEXT);
     await expect(readdir(join(dir, "tasks"))).rejects.toThrow();
   });
 });
@@ -375,7 +401,7 @@ describe("state", () => {
     setup((request, url) =>
       url.pathname === `${LIST}wi-42/` ? { status: 200, body: workItem(42, { name: "Done", group: "completed" }) } : { status: 404 },
     );
-    expect(await tasks.state({ workItemId: "wi-42", slug: "vtc", projectId: "p-1" })).toEqual({
+    expect(await tasks.state({ host: API, workItemId: "wi-42", slug: "vtc", projectId: "p-1" })).toEqual({
       title: "Task 42",
       stateName: "Done",
       stateGroup: "completed",
@@ -385,7 +411,15 @@ describe("state", () => {
 
   it("refuses a path segment that is not a plain token", async () => {
     setup(normalRoutes);
-    await expect(tasks.state({ workItemId: "../x", slug: "vtc", projectId: "p-1" })).rejects.toThrow(PLANE_UNREACHABLE_TEXT);
+    await expect(tasks.state({ host: API, workItemId: "../x", slug: "vtc", projectId: "p-1" })).rejects.toThrow(PLANE_UNREACHABLE_TEXT);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("does not ask the signed-in Plane about a task linked on another Plane", async () => {
+    setup(normalRoutes);
+    await expect(tasks.state({ host: "https://other.example.com", workItemId: "wi-42", slug: "vtc", projectId: "p-1" })).rejects.toThrow(
+      PLANE_UNREACHABLE_TEXT,
+    );
     expect(calls).toHaveLength(0);
   });
 });

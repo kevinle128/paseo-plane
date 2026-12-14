@@ -67,24 +67,36 @@ describe("task source", () => {
     const target = composer();
     const first = source.onSelect?.({ item, composer: target as never });
     const second = source.onSelect?.({ item, composer: target as never });
+    // Picks run in order, so the link starts on a later tick.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     release(plane);
     await Promise.all([first, second]);
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(target.setMetadata).toHaveBeenCalledTimes(1);
   });
 
-  it("writes metadata once when two different wrappers of one pane pick before the first write", async () => {
-    let release: (value: unknown) => void = () => undefined;
-    const shared = new Promise((resolve) => (release = resolve));
-    const { source, rpc, wrapper } = setup(() => shared);
+  it("keeps the first task when a second wrapper of the pane picks while the first metadata write is pending", async () => {
+    let publish: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (publish = resolve));
+    const { source, rpc, live, wrapper } = setup();
+    rpc.mockImplementation((async (_rpc: unknown, input: { workItemId: string }) => ({ ...plane, work_item_id: input.workItemId })) as never);
     const first = wrapper();
+    // The host has not published the first write to the live pane yet.
+    first.setMetadata = vi.fn(async (patch: Record<string, unknown>) => {
+      await held;
+      live.metadata = { ...live.metadata, ...patch };
+    });
     const second = wrapper();
     const one = source.onSelect?.({ item, composer: first as never });
     const two = source.onSelect?.({ item: { id: "wi-43" } as never, composer: second as never });
-    release(plane);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(first.setMetadata).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    publish();
     await Promise.all([one, two]);
-    expect(first.setMetadata.mock.calls.length + second.setMetadata.mock.calls.length).toBe(1);
-    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(second.setMetadata).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect((live.metadata.plane as { work_item_id: string }).work_item_id).toBe("wi-42");
   });
 
   it("skips the link when the live pane is already linked although the wrapper is stale", async () => {
