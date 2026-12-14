@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/kevinle128/paseo-plane/compare/v0.2.1...v0.3.0) (2026-12-14)
+
+
+### Features
+
+* add the /new-plane-module command ([#9](https://github.com/kevinle128/paseo-plane/issues/9)) ([8aa743c](https://github.com/kevinle128/paseo-plane/commit/8aa743cddc2e8bcb30332f39384619f47c1f17d6))
+
 ## [0.2.1](https://github.com/kevinle128/paseo-plane/compare/v0.2.0...v0.2.1) (2026-12-14)
 
 
