@@ -233,7 +233,12 @@ describe("skills.get preconditions", () => {
     expect(fake.calls).toHaveLength(0);
   });
 
-  it("requests only the supported skill", async () => {
+  it("returns the module skill text too", async () => {
+    const { get } = skills();
+    expect(await get({ name: "new-plane-module", agentId: "agent-1", provider: "claude" })).toEqual({ text: SKILL });
+  });
+
+  it("requests only the supported skills", async () => {
     const { get, fake } = skills();
     await expect(get({ name: `other-${TOKEN}`, agentId: "agent-1", provider: "claude" })).rejects.toThrow(SKILL_UNAVAILABLE_TEXT);
     expect(fake.calls).toHaveLength(0);

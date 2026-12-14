@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { NEW_TASK_SKILL } from "./constants";
+import { COMMAND_SKILLS } from "./constants";
 import { AccountStatus } from "./status";
 
 const empty = z.object({});
@@ -17,7 +17,7 @@ export const logoutRpc = defineRpc({ name: "account.logout", input: empty, outpu
 export const skillsGetRpc = defineRpc({
   name: "skills.get",
   input: z.object({
-    name: z.literal(NEW_TASK_SKILL),
+    name: z.enum(COMMAND_SKILLS),
     agentId: z.string().min(1).nullable(),
     provider: z.string().min(1).nullable(),
   }),

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { commandMessage, createNewTaskCommand } from "../client/new-task-command";
+import { commandMessage, createNewModuleCommand, createNewTaskCommand } from "../client/new-task-command";
 
 interface CommandShape {
   name: string;
@@ -89,5 +89,35 @@ describe("/new-plane-task", () => {
   it("builds the message in one place and trims an empty argument", () => {
     expect(commandMessage("do it")).toBe("/new-plane-task do it");
     expect(commandMessage("")).toBe("/new-plane-task");
+  });
+});
+
+describe("/new-plane-module", () => {
+  function moduleSetup() {
+    const rpc = vi.fn(async () => ({ text: "MODULE SKILL" }));
+    const command = createNewModuleCommand({ withDraft: true, client: { rpc: rpc as never } }) as unknown as CommandShape;
+    const send = vi.fn(async () => undefined);
+    const paseo = { agents: { ref: vi.fn(() => ({ send })) } };
+    return { command, rpc, send, paseo };
+  }
+
+  it("reads the module skill and sends it with the message", async () => {
+    const { command, rpc, send, paseo } = moduleSetup();
+    expect(command).toMatchObject({ name: "new-plane-module", context: "agent" });
+    await command.onSubmit({ agent: { id: "agent-1", provider: "claude" }, args: "software factory", rpc, paseo });
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "skills.get" }), {
+      name: "new-plane-module",
+      agentId: "agent-1",
+      provider: "claude",
+    });
+    expect(send).toHaveBeenCalledWith("/new-plane-module software factory", {
+      attachments: [{ type: "text", mimeType: "text/plain", title: "new-plane-module skill", text: "MODULE SKILL" }],
+    });
+  });
+
+  it("returns the first message and its attachment for a pane with no agent", async () => {
+    const { command } = moduleSetup();
+    const result = await command.draft?.onSubmit({ workspaceId: "w1", args: "", composer: { agent: { provider: "codex" } } });
+    expect(result).toEqual({ text: "/new-plane-module", attachments: [{ title: "new-plane-module skill", text: "MODULE SKILL" }] });
   });
 });

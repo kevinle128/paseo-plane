@@ -15,3 +15,7 @@ export const MCP_SERVER_NAME = "paseo-plane";
 export const MCP_PROVIDERS = ["claude", "codex", "omp"] as const;
 export const NEW_TASK_SKILL = "new-plane-task";
 export const NEW_TASK_COMMAND = "new-plane-task";
+export const NEW_MODULE_SKILL = "new-plane-module";
+export const NEW_MODULE_COMMAND = "new-plane-module";
+/** The skills a slash command may read. Only these names go to the server, because its error echoes the name. */
+export const COMMAND_SKILLS = [NEW_TASK_SKILL, NEW_MODULE_SKILL] as const;
