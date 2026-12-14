@@ -68,27 +68,46 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
   // session that landed meanwhile fail as a conflict instead of being overwritten by a draft typed over the
   // older value. Null until the next keystroke, also after a failed save, so retyping retries knowingly.
   const baseRevision = useRef<string | null>(null);
-  // The address this screen saved last: when it lands, its new revision becomes the base for further typing.
-  const ownSave = useRef<string | null>(null);
+  // The one save this screen has on the way. Only one runs at a time: a second save would start from the same
+  // base and conflict with the first. `save` reports only success, so the revision a confirmed save produced is
+  // the first revision after `from` that holds its address; a failed save is forgotten and never sets a base.
+  const pending = useRef<{ url: string; from: string; confirmed: boolean } | null>(null);
+  // Bumped when this screen's save is settled, so a draft typed while it ran is saved against the new base.
+  const [saveSettled, setSaveSettled] = useState(0);
+  const adoptOwnRevision = useCallback(() => {
+    const save = pending.current;
+    const now = latest.current;
+    if (save === null || !save.confirmed || now.revision === save.from) return;
+    pending.current = null;
+    // A different address means another session wrote after this save; keep the old base so the draft conflicts.
+    if (baseRevision.current !== null && now.values.planeUrl === save.url) baseRevision.current = now.revision;
+    setSaveSettled((n) => n + 1);
+  }, []);
+
   const target = draft.kind === "empty" ? "" : draft.kind === "valid" ? draft.origin : null;
   useEffect(() => {
     if (!edited || target === null || target === savedOrigin) return undefined;
     const timer = setTimeout(() => {
       const revision = baseRevision.current;
-      if (revision === null) return;
-      ownSave.current = target;
+      if (revision === null || pending.current !== null) return;
+      const save = { url: target, from: revision, confirmed: false };
+      pending.current = save;
       void latest.current.save({ planeUrl: target }, revision).then((ok) => {
-        if (!ok && baseRevision.current === revision) baseRevision.current = null;
+        if (ok) {
+          save.confirmed = true;
+          adoptOwnRevision();
+          return;
+        }
+        if (pending.current === save) pending.current = null;
+        if (baseRevision.current === revision) baseRevision.current = null;
       });
     }, SAVE_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [edited, target, savedOrigin]);
+  }, [edited, target, savedOrigin, saveSettled, adoptOwnRevision]);
 
   useEffect(() => {
-    if (ownSave.current === null || ownSave.current !== savedUrl) return;
-    ownSave.current = null;
-    if (baseRevision.current !== null) baseRevision.current = settings.revision;
-  }, [savedUrl, settings.revision]);
+    adoptOwnRevision();
+  }, [savedUrl, settings.revision, adoptOwnRevision]);
 
   // Once the field matches the saved address, it follows later changes from other sessions again.
   useEffect(() => {
