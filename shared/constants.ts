@@ -9,3 +9,9 @@ export const DEVICE_SLOW_DOWN_STEP_S = 5;
 export const DEVICE_DEADLINE_MS = 10 * 60 * 1000;
 export const WORKSPACE_REFRESH_MS = 5 * 60 * 1000;
 export const CLIENT_NAME = "Paseo";
+/** The key of the Plane MCP server on an agent. It is specific to this plugin, so it does not take a name a user likely saved. */
+export const MCP_SERVER_NAME = "paseo-plane";
+/** The providers that get the Plane MCP server, the same list as Agent-Memory. Other providers get no entry. */
+export const MCP_PROVIDERS = ["claude", "codex", "omp"] as const;
+export const NEW_TASK_SKILL = "new-plane-task";
+export const NEW_TASK_COMMAND = "new-plane-task";

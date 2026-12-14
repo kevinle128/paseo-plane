@@ -11,6 +11,11 @@ What it does:
 
 See `OVERVIEW.md` for the user-facing description.
 
+## Reserved MCP name
+
+The plugin adds the Plane MCP server to agents under the name `paseo-plane`. Do not save an MCP server with that
+name in Paseo or in an agent tool: Paseo refuses to open a pane when two servers share a name.
+
 ## Install
 
 Open Paseo, Settings, Plugins, and install `paseo-plane` from the registry. For local work, install the plugin
