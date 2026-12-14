@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openExternalUrl, useRpc, useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
+import {
+  SettingsAction,
+  SettingsCard,
+  SettingsInput,
+  SettingsRow,
+  SettingsSection,
+  type SettingsInputHandle,
+} from "@getpaseo/plugin/client/ui";
 import { PLANE_UNREACHABLE_TEXT } from "../shared/messages";
 import { cancelRpc, loginRpc, logoutRpc, statusRpc } from "../shared/rpc";
 import { PLANE_URL_ERROR, connection } from "../shared/settings";
@@ -43,6 +50,10 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
   const cancel = useRpc(cancelRpc);
   const logout = useRpc(logoutRpc);
   const [text, setText] = useState(settings.values.planeUrl);
+  // True while the field holds a value the user typed that is not saved yet. Only such a value is saved, so a
+  // screen left open cannot write its old value over a change made in another session.
+  const [edited, setEdited] = useState(false);
+  const input = useRef<SettingsInputHandle>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const savedUrl = settings.values.planeUrl;
@@ -54,13 +65,28 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
   latest.current = settings;
   const target = draft.kind === "empty" ? "" : draft.kind === "valid" ? draft.origin : null;
   useEffect(() => {
-    if (target === null || target === savedUrl) return undefined;
+    if (!edited || target === null || target === savedUrl) return undefined;
     const timer = setTimeout(() => {
       const current = latest.current;
       void current.save({ planeUrl: target }, current.revision);
     }, SAVE_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [target, savedUrl]);
+  }, [edited, target, savedUrl]);
+
+  // Once the field matches the saved address, it follows later changes from other sessions again.
+  useEffect(() => {
+    if (edited && target === savedUrl) setEdited(false);
+  }, [edited, target, savedUrl]);
+  useEffect(() => {
+    if (edited || target === savedUrl) return;
+    setText(savedUrl);
+    input.current?.replaceText(savedUrl);
+  }, [edited, target, savedUrl]);
+
+  const onChangeText = useCallback((next: string) => {
+    setEdited(true);
+    setText(next);
+  }, []);
 
   // A new saved address changes what the account row shows.
   useEffect(() => {
@@ -108,7 +134,8 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
 
   // Sign in needs a saved address that matches what is typed; a pending save would make the daemon see none.
   const canSignIn = draft.kind === "valid" && draft.origin === savedUrl;
-  const actionDisabled = busy || (status.state === "signed_out" && !canSignIn);
+  // Until the first status read answers, the row does not know whether this is Sign in or Sign out.
+  const actionDisabled = busy || query.isPending || (status.state === "signed_out" && !canSignIn);
   const urlError = draft.kind === "invalid" ? PLANE_URL_ERROR : settings.saveError;
 
   return (
@@ -117,8 +144,9 @@ function PlaneSettings({ settings, theme }: { settings: ReadySettings; theme: Th
         <SettingsInput
           label={messages.urlLabel}
           hint={messages.urlHint}
+          ref={input}
           initialValue={savedUrl}
-          onChangeText={setText}
+          onChangeText={onChangeText}
           error={urlError}
         />
         <SettingsAction

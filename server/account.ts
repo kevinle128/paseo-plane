@@ -315,6 +315,12 @@ export function createAccount(deps: AccountDeps) {
         if (attempt.apiOrigin === url) return buildStatus(url);
         endAttempt();
       }
+      // A credential for this Plane URL stays: replacing it takes Sign out first, so a stray Sign in press
+      // (for example before the screen has read the status) cannot revoke a working sign-in.
+      if (await matchingCredential(url)) {
+        lastError = undefined;
+        return buildStatus(url);
+      }
       await removeCredential();
       lastError = undefined;
       let grant: DeviceGrant;
@@ -325,6 +331,10 @@ export function createAccount(deps: AccountDeps) {
         lastError = error instanceof PlaneError && error.kind !== "bad_response" ? PLANE_UNREACHABLE_TEXT : ERROR_FAILED;
         return buildStatus(url);
       }
+      // The URL may have changed while the start request ran. The settings notification found no attempt to
+      // cancel then, so this grant would send the browser to the previous Plane server.
+      const latestUrl = await planeUrl();
+      if (latestUrl !== url) return buildStatus(latestUrl);
       const started: Attempt = {
         id: randomUUID(),
         apiOrigin: url,

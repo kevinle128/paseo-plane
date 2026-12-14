@@ -145,4 +145,23 @@ describe("plane client errors", () => {
     });
     await expect(client.request({ url: "http://x", method: "GET" })).rejects.toMatchObject({ kind: "timeout" });
   });
+
+  it("reports a 401 for a credential even when its body never arrives", async () => {
+    const response = {
+      status: 401,
+      headers: new Headers(),
+      text: async () => {
+        throw new Error("connection closed");
+      },
+    };
+    const unauthorized: string[] = [];
+    const client = createPlaneClient({
+      fetch: (async () => response) as unknown as typeof fetch,
+      onUnauthorized: (id) => unauthorized.push(id),
+    });
+    await expect(client.request({ url: "http://x", method: "GET", credentialId: "cred-1" })).rejects.toMatchObject({
+      kind: "network",
+    });
+    expect(unauthorized).toEqual(["cred-1"]);
+  });
 });

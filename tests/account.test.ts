@@ -79,6 +79,15 @@ async function advance(ms: number): Promise<void> {
   await realSleep(15);
 }
 
+/** Waits for the credential write an approval starts: it is real file I/O that the fake clock does not drive. */
+async function credentialStored(): Promise<void> {
+  for (let i = 0; i < 500; i += 1) {
+    if (await store.read()) return;
+    await realSleep(10);
+  }
+  throw new Error("the credential was not stored");
+}
+
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   dir = await mkdtemp(join(tmpdir(), "paseo-plane-account-"));
@@ -126,6 +135,7 @@ describe("sign-in", () => {
     await advance(5_000);
     expect(await account.status()).toMatchObject({ state: "waiting" });
     await advance(5_000);
+    await credentialStored();
     const status = await account.status();
     expect(status).toEqual({ state: "signed_in", userName: "Kevin Le", workspaceNames: ["VTC Studio"] });
     const saved = await store.read();
@@ -212,6 +222,7 @@ describe("sign-in", () => {
     make(fake.fetch);
     await account.login();
     await advance(10_000);
+    await credentialStored();
     expect(await account.status()).toMatchObject({ state: "signed_in" });
   });
 });
@@ -257,7 +268,9 @@ describe("replies that arrive late", () => {
     hold.release({ status: 200, body: approved });
     await advance(1);
     expect(await store.read()).toBeNull();
-    expect(fake.calls.some((call) => call.url.endsWith("/auth/device/revoke/"))).toBe(true);
+    const revokes = fake.calls.filter((call) => call.url.endsWith("/auth/device/revoke/"));
+    expect(revokes.map((call) => [call.url, call.headers["x-api-key"]])).toEqual([[`${API}/auth/device/revoke/`, TOKEN]]);
+    expect(fake.calls.filter((call) => !call.url.startsWith(`${API}/`))).toEqual([]);
     expect(await account.status()).toEqual({ state: "signed_out" });
   });
 
@@ -350,8 +363,34 @@ describe("cancel and replacement", () => {
     expect(await account.status()).toEqual({ state: "signed_out" });
   });
 
-  it("revokes and removes an existing credential before a new sign-in starts", async () => {
-    await store.write(credential({ token: "old_token" }));
+  it("keeps a credential for the same Plane URL: Sign in does not revoke a working sign-in", async () => {
+    await store.write(credential());
+    const fake = plane({ "/api/v1/users/me/workspaces/": { status: 200, body: [] } });
+    make(fake.fetch);
+    expect(await account.login()).toEqual({ state: "signed_in", userName: "Kevin Le" });
+    expect(fake.calls.some((call) => call.url.includes("/auth/device/"))).toBe(false);
+    expect((await store.read())?.token).toBe(TOKEN);
+  });
+
+  it("drops a grant whose start reply arrives after the Plane URL changed", async () => {
+    let release: (reply: FakeReply) => void = () => undefined;
+    const held = new Promise<FakeReply>((resolve) => {
+      release = resolve;
+    });
+    const fake = plane({ "/auth/device/start/": () => held, "/auth/device/token/": pending });
+    make(fake.fetch);
+    const login = account.login();
+    await advance(1);
+    planeUrl = "http://localhost:9000";
+    await account.syncUrl();
+    release({ status: 200, body: startReply });
+    expect(await login).toEqual({ state: "signed_out" });
+    await advance(30_000);
+    expect(fake.calls.filter((call) => call.url.endsWith("/auth/device/token/"))).toHaveLength(0);
+  });
+
+  it("revokes and removes a credential of another Plane URL before a new sign-in starts", async () => {
+    await store.write(credential({ origin: "http://localhost:9000", token: "old_token" }));
     const fake = plane({
       "/auth/device/revoke/": { status: 204 },
       "/auth/device/start/": { status: 200, body: startReply },
@@ -360,6 +399,7 @@ describe("cancel and replacement", () => {
     await account.login();
     const paths = fake.calls.map((call) => new URL(call.url).pathname);
     expect(paths).toEqual(["/auth/device/revoke/", "/auth/device/start/"]);
+    expect(fake.calls[0]?.url).toBe("http://localhost:9000/auth/device/revoke/");
     expect(fake.calls[0]?.headers["x-api-key"]).toBe("old_token");
     expect(await store.read()).toBeNull();
   });
@@ -514,7 +554,13 @@ describe("secrets", () => {
     make(fake.fetch);
     const seen: unknown[] = [await account.login()];
     await advance(5_000);
+    await credentialStored();
     seen.push(await account.status(), await account.logout());
+    // Both failing requests ran, so their errors were in reach of the logs and the replies checked below.
+    const paths = fake.calls.map((call) => new URL(call.url).pathname);
+    expect(paths).toContain("/api/v1/users/me/workspaces/");
+    expect(paths).toContain("/auth/device/revoke/");
+    expect(seen[1]).toEqual({ state: "signed_in", userName: "Kevin Le" });
     const all = JSON.stringify([seen, logs, spy.mock.calls]);
     expect(all).not.toContain(TOKEN);
     spy.mockRestore();

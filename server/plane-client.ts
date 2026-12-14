@@ -81,13 +81,14 @@ export function createPlaneClient(deps: PlaneClientDeps = {}) {
         throw new PlaneError(timedOut ? "timeout" : "network");
       }
       if (response.status >= 300 && response.status < 400) throw new PlaneError("redirect");
+      // Reported before the body is read: a body that fails to arrive must not keep a rejected credential.
+      if (response.status === 401 && input.credentialId) deps.onUnauthorized?.(input.credentialId);
       let text: string;
       try {
         text = await response.text();
       } catch {
         throw new PlaneError(timedOut ? "timeout" : "network");
       }
-      if (response.status === 401 && input.credentialId) deps.onUnauthorized?.(input.credentialId);
       return { status: response.status, contentType: response.headers.get("content-type") ?? "", text };
     } finally {
       clearTimeout(timer);
