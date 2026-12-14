@@ -3,9 +3,15 @@ import pkg from "./package.json";
 import { createAccount } from "./server/account";
 import { ensureDataDir, resolveDataDir } from "./server/data-dir";
 import { createOpenHook } from "./server/open-hook";
+import { createPlaneClient } from "./server/plane-client";
+import { createPlaneTasks } from "./server/plane-tasks";
+import { createRecapSender } from "./server/recap-sender";
 import { createSkills } from "./server/skills";
 import { createStore } from "./server/store";
+import { createTaskContent } from "./server/task-content";
+import { createTurnContextHook } from "./server/turn-context-hook";
 import { cancelRpc, loginRpc, logoutRpc, skillsGetRpc, statusRpc } from "./shared/rpc";
+import { tasksLinkRpc, tasksSearchRpc, tasksStateRpc } from "./shared/tasks";
 import { connection, parsePlaneUrl } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext): () => void {
@@ -67,6 +73,60 @@ export default function contribute(server: PluginServerContext): () => void {
   });
   server.handle(skillsGetRpc, guarded(skills));
 
+  const content = createTaskContent(dir);
+  const tasks = createPlaneTasks({
+    client: account.client,
+    currentCredential: () => account.currentCredential(),
+    content,
+    now: Date.now,
+    log,
+  });
+  // A sign out or a replaced credential drops every cache that holds Plane data. Markers stay on purpose.
+  account.onCleared(() => {
+    void tasks.clear().catch(() => log("task content could not be cleared"));
+  });
+  void ready.then((failure) => (failure ? undefined : content.prune(Date.now()))).catch(() => log("task content prune failed"));
+  server.handle(tasksSearchRpc, guarded((input) => tasks.search(input)));
+  server.handle(tasksLinkRpc, guarded(({ workItemId }) => tasks.link(workItemId)));
+  server.handle(tasksStateRpc, guarded((input) => tasks.state(input)));
+
+  // An older daemon refuses this hook name: the link and the pill still work, and the agent can read the
+  // task through the Plane MCP.
+  let removeTurnHook: (() => void) | undefined;
+  try {
+    removeTurnHook = server.addHook(
+      "agent.turn.request",
+      createTurnContextHook({ currentCredential: () => account.currentCredential(), generation: () => tasks.generation(), content, log }),
+    );
+  } catch {
+    log("this Paseo has no agent.turn.request hook; panes get no task context");
+  }
+
+  // Recaps use a client of their own: each request has 10 seconds, and a 401 removes the credential that made it.
+  const recaps = createRecapSender({
+    client: createPlaneClient({
+      signal: lifetime.signal,
+      timeoutMs: 10_000,
+      onUnauthorized: (credentialId) => {
+        void account.handleUnauthorized(credentialId).catch(() => log("credential cleanup failed"));
+      },
+    }),
+    currentCredential: () => account.currentCredential(),
+    setTimer: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    },
+    log,
+  });
+  // An older daemon refuses this hook name: the plugin runs without sending recaps to Plane.
+  let removeRecapHook: (() => void) | undefined;
+  try {
+    removeRecapHook = server.addHook("agent.recap.after", (payload) => recaps.handle(payload));
+  } catch {
+    log("this Paseo has no agent.recap.after hook; recaps are not sent to Plane");
+  }
+
   const unsubscribe = settings.subscribe(() => {
     void account.syncUrl().catch(() => console.error("settings change handling failed"));
   });
@@ -75,6 +135,9 @@ export default function contribute(server: PluginServerContext): () => void {
     lifetime.abort();
     account.dispose();
     removeOpenHook();
+    removeTurnHook?.();
+    removeRecapHook?.();
+    recaps.dispose();
     void Promise.resolve(unsubscribe()).catch(() => undefined);
   };
 }
