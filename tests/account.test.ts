@@ -76,7 +76,7 @@ function make(fetch: typeof globalThis.fetch, env: NodeJS.ProcessEnv = {}): Acco
 /** Moves the fake clock, then lets real file I/O that the timers started finish. */
 async function advance(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
-  await realSleep(15);
+  await realSleep(40);
 }
 
 /** Waits for the credential write an approval starts: it is real file I/O that the fake clock does not drive. */
