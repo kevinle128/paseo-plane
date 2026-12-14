@@ -62,6 +62,13 @@ describe("open hook", () => {
     expect(attached.size).toBe(0);
   });
 
+  it("keeps the record of a live agent when its history is read", async () => {
+    const { hook, attached } = setup();
+    await hook({ request: request() });
+    expect(await hook({ request: request({ purpose: "history" }) })).toBeUndefined();
+    expect(attached.get("agent-1")).toBe("cred-1");
+  });
+
   it("adds nothing without a credential for the current Plane URL", async () => {
     const { hook, attached } = setup(async () => null);
     expect(await hook({ request: request() })).toBeUndefined();

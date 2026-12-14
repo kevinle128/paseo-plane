@@ -33,9 +33,11 @@ export function createOpenHook(deps: OpenHookDeps) {
   const attached = new Map<string, string>();
 
   async function hook<Request extends OpenRequest>({ request }: { request: Request }): Promise<Request | undefined> {
+    // A history read starts no agent, so the live agent of this id keeps the server it opened with.
+    if (request.purpose !== "interactive") return undefined;
     attached.delete(request.agentId);
     try {
-      if (request.purpose !== "interactive" || !isMcpProvider(request.provider)) return undefined;
+      if (!isMcpProvider(request.provider)) return undefined;
       const credential = await deps.currentCredential();
       if (!credential) return undefined;
       if (MCP_SERVER_NAME in request.mcpServers) {

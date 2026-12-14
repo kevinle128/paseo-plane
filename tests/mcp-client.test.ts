@@ -74,6 +74,19 @@ describe("fetchSkill", () => {
     expect(fake.mock.mock.calls[0]?.[1]?.redirect).toBe("manual");
   });
 
+  it("sends the negotiated protocol version on every request after initialize", async () => {
+    const fake = mcp({ status: 200, body: { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } } });
+    const { promise } = run(fake);
+    expect(await promise).toBe(SKILL);
+    expect(fake.calls.map((call) => call.headers["mcp-protocol-version"])).toEqual([undefined, "2025-03-26", "2025-03-26"]);
+  });
+
+  it("stops when initialize names no protocol version", async () => {
+    const fake = mcp({ status: 200, body: { jsonrpc: "2.0", id: 1, result: {} } });
+    await expect(run(fake).promise).rejects.toThrow(SKILL_UNAVAILABLE_TEXT);
+    expect(fake.calls).toHaveLength(1);
+  });
+
   it("maps a 401 to the sign-in text and reports the credential id", async () => {
     const onUnauthorized = vi.fn();
     const { promise } = run(mcp({ status: 401, body: { error: "invalid_api_key" } }), onUnauthorized);

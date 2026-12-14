@@ -74,13 +74,19 @@ function readRpc(response: PlaneResponse, expectedId: number): z.infer<typeof Rp
  */
 export async function fetchSkill(input: FetchSkillInput): Promise<string> {
   const { client, log } = input;
+  // After initialize, the server expects the negotiated version on every request.
+  let protocolVersion: string | undefined;
   const post = async (body: unknown): Promise<PlaneResponse> => {
     let response: PlaneResponse;
     try {
       response = await client.request({
         url: input.url,
         method: "POST",
-        headers: { Accept: "application/json, text/event-stream", "X-Api-Key": input.token },
+        headers: {
+          Accept: "application/json, text/event-stream",
+          "X-Api-Key": input.token,
+          ...(protocolVersion === undefined ? {} : { "MCP-Protocol-Version": protocolVersion }),
+        },
         body,
         credentialId: input.credentialId,
       });
@@ -117,6 +123,12 @@ export async function fetchSkill(input: FetchSkillInput): Promise<string> {
     log(`skill request failed (initialize${initialized.error?.code === undefined ? "" : ` error ${initialized.error.code}`})`);
     throw new SkillError(SKILL_UNAVAILABLE_TEXT);
   }
+  const negotiated = z.object({ protocolVersion: z.string().min(1) }).safeParse(initialized.result);
+  if (!negotiated.success) {
+    log("skill request failed (initialize without a protocol version)");
+    throw new SkillError(SKILL_UNAVAILABLE_TEXT);
+  }
+  protocolVersion = negotiated.data.protocolVersion;
   // 202 with an empty body: nothing to parse.
   await post({ jsonrpc: "2.0", method: "notifications/initialized" });
 
