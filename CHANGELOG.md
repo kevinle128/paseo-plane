@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/kevinle128/paseo-plane/compare/v0.2.0...v0.2.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* keep the server imports inside the plugin module folders ([#7](https://github.com/kevinle128/paseo-plane/issues/7)) ([0b6321b](https://github.com/kevinle128/paseo-plane/commit/0b6321ba5bf278ac167f639c9c72054640ecb9b7))
+
 ## [0.2.0](https://github.com/kevinle128/paseo-plane/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 
