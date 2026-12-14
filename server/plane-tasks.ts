@@ -1,0 +1,289 @@
+import { z } from "zod";
+import type { PluginAttachmentItem, PluginAttachmentPaneSearchInput } from "@getpaseo/plugin";
+import { NO_PROJECT_TEXT, PLANE_UNREACHABLE_TEXT, SEARCH_AGAIN_TEXT, SIGN_IN_REQUIRED_TEXT } from "../shared/messages";
+import type { PlaneMetadata } from "../shared/plane-metadata";
+import { TASK_RESOURCE_TYPE } from "../shared/tasks";
+import { readRemote } from "./git-remote";
+import { htmlToText } from "./html-text";
+import { PlaneError, parseJson, type PlaneClient } from "./plane-client";
+import type { CredentialFile } from "./store";
+import type { TaskContent } from "./task-content";
+
+const LOOKUP_CACHE_MS = 30_000;
+const MAX_ITEMS_PER_PROJECT = 500;
+const MAX_DESCRIPTION_CHARS = 20_000;
+const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
+
+const Project = z.object({
+  workspace_slug: z.string(),
+  project_id: z.string(),
+  identifier: z.string(),
+  name: z.string().optional(),
+});
+type Project = z.infer<typeof Project>;
+
+const State = z.object({ name: z.string(), group: z.string() });
+
+const WorkItem = z.object({
+  id: z.string(),
+  name: z.string(),
+  sequence_id: z.number(),
+  // Without `expand=state` Plane sends the state id; the plugin always asks for the expanded object.
+  state: z.union([State, z.string(), z.null()]).optional(),
+  description_html: z.string().nullish(),
+});
+
+const WorkItemPage = z.object({
+  results: z.array(WorkItem),
+  next_cursor: z.string().nullish(),
+  next_page_results: z.boolean().nullish(),
+});
+
+interface TaskRecord {
+  /** The credential that was current when the task was listed. */
+  credentialId: string;
+  slug: string;
+  projectId: string;
+  identifier: string;
+  key: string;
+  title: string;
+  url: string;
+  stateName: string;
+  descriptionHtml: string;
+}
+
+export interface PlaneTasksDeps {
+  client: PlaneClient;
+  currentCredential(): Promise<CredentialFile | null>;
+  content: Pick<TaskContent, "writeContent" | "clearTasks">;
+  now(): number;
+  log(message: string): void;
+  readRemote?: (cwd: string | null) => Promise<string | null>;
+}
+
+/** The text of the first turn: a header the agent can rely on, then the description as plain text. */
+export function buildTaskContent(workItemId: string, task: Omit<TaskRecord, "descriptionHtml" | "credentialId">, descriptionHtml: string): string {
+  let description = htmlToText(descriptionHtml);
+  if (description.length > MAX_DESCRIPTION_CHARS) {
+    description = `${description.slice(0, MAX_DESCRIPTION_CHARS)}\n(cut; read the rest with get_plane_task)`;
+  }
+  return [
+    `Plane task ${task.key}: ${task.title}`,
+    `Link: ${task.url}`,
+    `State: ${task.stateName}`,
+    `Plane work item id: ${workItemId} (workspace ${task.slug}, project ${task.identifier})`,
+    "",
+    description,
+  ].join("\n").trimEnd();
+}
+
+/** The credential is gone or replaced: the caller must sign in again. */
+class SignInRequiredError extends Error {
+  constructor() {
+    super(SIGN_IN_REQUIRED_TEXT);
+    this.name = "SignInRequiredError";
+  }
+}
+
+export function createPlaneTasks(deps: PlaneTasksDeps) {
+  const remoteOf = deps.readRemote ?? ((cwd: string | null) => readRemote(cwd));
+  const lookupCache = new Map<string, { at: number; projects: Project[] }>();
+  // Filled by the search that showed the item, so a pick needs no second lookup.
+  const tasks = new Map<string, TaskRecord>();
+  // Link writes that have not finished; a clear waits for them so no file appears after it.
+  const writes = new Set<Promise<void>>();
+
+  async function credential(): Promise<CredentialFile> {
+    const current = await deps.currentCredential();
+    if (!current) throw new SignInRequiredError();
+    return current;
+  }
+
+  async function get(credentialFile: CredentialFile, url: string): Promise<unknown> {
+    let response;
+    try {
+      response = await deps.client.request({
+        url,
+        method: "GET",
+        headers: { "X-Api-Key": credentialFile.token },
+        credentialId: credentialFile.id,
+      });
+    } catch (error) {
+      deps.log(`plane request failed (${error instanceof PlaneError ? error.kind : "unknown"})`);
+      throw new Error(PLANE_UNREACHABLE_TEXT);
+    }
+    // A 401 has already removed the credential through the client's callback.
+    if (response.status === 401) throw new SignInRequiredError();
+    if (response.status !== 200) {
+      deps.log(`plane request failed (HTTP ${response.status})`);
+      throw new Error(PLANE_UNREACHABLE_TEXT);
+    }
+    try {
+      return parseJson(response);
+    } catch {
+      throw new Error(PLANE_UNREACHABLE_TEXT);
+    }
+  }
+
+  async function projectsFor(credentialFile: CredentialFile, remote: string): Promise<Project[]> {
+    const cacheKey = `${credentialFile.origin}\n${remote}`;
+    const cached = lookupCache.get(cacheKey);
+    if (cached && deps.now() - cached.at < LOOKUP_CACHE_MS) return cached.projects;
+    const body = await get(
+      credentialFile,
+      `${credentialFile.origin}/api/v1/users/me/repository-projects/?remote=${encodeURIComponent(remote)}`,
+    );
+    const parsed = z.array(Project).safeParse(body);
+    if (!parsed.success) throw new Error(PLANE_UNREACHABLE_TEXT);
+    lookupCache.set(cacheKey, { at: deps.now(), projects: parsed.data });
+    return parsed.data;
+  }
+
+  function listUrl(credentialFile: CredentialFile, project: Project, query: string, cursor: string | null): string {
+    const base = `${credentialFile.origin}/api/v1/workspaces/${encodeURIComponent(project.workspace_slug)}/projects/${encodeURIComponent(project.project_id)}/work-items/`;
+    const parts = ["state_group=backlog,unstarted,started"];
+    if (query !== "") parts.push(`search=${encodeURIComponent(query)}`);
+    parts.push("expand=state", "per_page=100");
+    if (cursor) parts.push(`cursor=${encodeURIComponent(cursor)}`);
+    return `${base}?${parts.join("&")}`;
+  }
+
+  async function projectItems(credentialFile: CredentialFile, project: Project, query: string) {
+    const items: z.infer<typeof WorkItem>[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const body = await get(credentialFile, listUrl(credentialFile, project, query, cursor));
+      const page = WorkItemPage.safeParse(body);
+      if (!page.success) throw new Error(PLANE_UNREACHABLE_TEXT);
+      items.push(...page.data.results);
+      if (items.length >= MAX_ITEMS_PER_PROJECT) {
+        if (page.data.next_page_results) deps.log(`task list cut at ${MAX_ITEMS_PER_PROJECT} items for a project`);
+        return items.slice(0, MAX_ITEMS_PER_PROJECT);
+      }
+      if (!page.data.next_page_results || !page.data.next_cursor) return items;
+      cursor = page.data.next_cursor;
+    }
+  }
+
+  async function search(input: PluginAttachmentPaneSearchInput): Promise<{ items: PluginAttachmentItem[] }> {
+    const credentialFile = await credential();
+    const remote = await remoteOf(input.cwd);
+    if (!remote) throw new Error(NO_PROJECT_TEXT);
+    const projects = await projectsFor(credentialFile, remote);
+    if (projects.length === 0) throw new Error(NO_PROJECT_TEXT);
+
+    const items: PluginAttachmentItem[] = [];
+    const records = new Map<string, TaskRecord>();
+    let answered = 0;
+    let failure: unknown;
+    for (const project of projects) {
+      let listed;
+      try {
+        listed = await projectItems(credentialFile, project, input.query.trim());
+      } catch (error) {
+        // A 401 ends the search: the rows of the projects before it are dropped with it.
+        if (error instanceof SignInRequiredError) throw error;
+        // One project the user cannot read must not hide the others.
+        failure = error;
+        continue;
+      }
+      answered += 1;
+      for (const item of listed) {
+        const key = `${project.identifier}-${item.sequence_id}`;
+        const state = item.state !== null && typeof item.state === "object" ? item.state : null;
+        const url = `${credentialFile.webOrigin}/${project.workspace_slug}/browse/${key}/`;
+        records.set(item.id, {
+          credentialId: credentialFile.id,
+          slug: project.workspace_slug,
+          projectId: project.project_id,
+          identifier: project.identifier,
+          key,
+          title: item.name,
+          url,
+          stateName: state?.name ?? "",
+          descriptionHtml: item.description_html ?? "",
+        });
+        items.push({
+          id: item.id,
+          identifier: key,
+          title: item.name,
+          url,
+          text: "",
+          resourceType: TASK_RESOURCE_TYPE,
+          group: project.identifier,
+          icon: "circle-dot",
+          ...(state ? { status: { label: state.name, tone: state.group === "started" ? "running" : "neutral" } } : {}),
+        });
+      }
+    }
+    if (answered === 0 && failure) throw failure;
+    // The listing took a while: when the credential changed meanwhile (sign out, another account), nothing of it
+    // may be shown or kept.
+    if ((await deps.currentCredential())?.id !== credentialFile.id) throw new SignInRequiredError();
+    for (const [id, record] of records) tasks.set(id, record);
+    return { items };
+  }
+
+  async function link(workItemId: string): Promise<PlaneMetadata> {
+    const credentialFile = await credential();
+    const task = tasks.get(workItemId);
+    if (!task) throw new Error(SEARCH_AGAIN_TEXT);
+    // A task listed for another account is not this account's task.
+    if (task.credentialId !== credentialFile.id) throw new Error(SEARCH_AGAIN_TEXT);
+    const { descriptionHtml, credentialId, ...header } = task;
+    const text = buildTaskContent(workItemId, header, descriptionHtml);
+    const write = deps.content.writeContent(workItemId, text, new Date(deps.now()).toISOString(), credentialId);
+    const tracked = write.then(
+      () => undefined,
+      () => undefined,
+    );
+    writes.add(tracked);
+    try {
+      await write;
+    } catch {
+      deps.log("task content could not be written");
+      throw new Error(PLANE_UNREACHABLE_TEXT);
+    } finally {
+      writes.delete(tracked);
+    }
+    return {
+      host: credentialFile.origin,
+      workspace_slug: task.slug,
+      project_id: task.projectId,
+      work_item_id: workItemId,
+      key: task.key,
+      title: task.title,
+      url: task.url,
+    };
+  }
+
+  async function state(input: { workItemId: string; slug: string; projectId: string }) {
+    const credentialFile = await credential();
+    if (![input.workItemId, input.slug, input.projectId].every((part) => SAFE_SEGMENT.test(part))) {
+      throw new Error(PLANE_UNREACHABLE_TEXT);
+    }
+    const body = await get(
+      credentialFile,
+      `${credentialFile.origin}/api/v1/workspaces/${input.slug}/projects/${input.projectId}/work-items/${input.workItemId}/?expand=state`,
+    );
+    const parsed = WorkItem.safeParse(body);
+    if (!parsed.success) throw new Error(PLANE_UNREACHABLE_TEXT);
+    const current = parsed.data.state !== null && typeof parsed.data.state === "object" ? parsed.data.state : null;
+    return { title: parsed.data.name, stateName: current?.name ?? "", stateGroup: current?.group ?? "" };
+  }
+
+  /**
+   * Drops what was cached from Plane: on sign out and when a credential goes. The task files go after the link
+   * writes that are still running, so none appears after the clear.
+   */
+  async function clear(): Promise<void> {
+    lookupCache.clear();
+    tasks.clear();
+    await Promise.all([...writes]);
+    await deps.content.clearTasks();
+  }
+
+  return { search, link, state, clear };
+}
+
+export type PlaneTasks = ReturnType<typeof createPlaneTasks>;
