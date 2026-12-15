@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/kevinle128/paseo-plane/compare/v0.3.1...v0.4.0) (2026-12-15)
+
+
+### Features
+
+* let an agent link its pane to a Plane task ([#13](https://github.com/kevinle128/paseo-plane/issues/13)) ([447790a](https://github.com/kevinle128/paseo-plane/commit/447790a3187456717be52654184e1c2b11951296))
+
 ## [0.3.1](https://github.com/kevinle128/paseo-plane/compare/v0.3.0...v0.3.1) (2026-12-14)
 
 
