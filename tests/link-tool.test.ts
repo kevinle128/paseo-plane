@@ -37,6 +37,7 @@ const plane = (key: string, id: string): PlaneMetadata => ({
 const PARENT_LABEL = "paseo.parent-agent-id";
 
 interface FakeAgent {
+  cwd?: string;
   labels: Record<string, string | undefined>;
   metadata: Record<string, unknown>;
 }
@@ -50,6 +51,7 @@ let log: ReturnType<typeof vi.fn<(message: string) => void>>;
 let tool: ReturnType<typeof createLinkTool>;
 let resolve: ReturnType<typeof vi.fn>;
 let link: ReturnType<typeof vi.fn>;
+let beforeSecondRefresh: ((id: string) => void) | null;
 
 const TASKS: Record<string, PlaneMetadata> = { "NT-267": plane("NT-267", "wi-267"), "NT-8": plane("NT-8", "wi-8") };
 
@@ -59,12 +61,13 @@ beforeEach(async () => {
   content = createTaskContent(dir);
   agents = new Map([
     ["caller", { labels: {}, metadata: {} }],
-    ["child", { labels: { [PARENT_LABEL]: "caller" }, metadata: {} }],
+    ["child", { cwd: "/child-repo", labels: { [PARENT_LABEL]: "caller" }, metadata: {} }],
     ["stranger", { labels: { [PARENT_LABEL]: "someone-else" }, metadata: {} }],
     ["user-pane", { labels: {}, metadata: {} }],
   ]);
   signedIn = credential;
   setMetadataFails = false;
+  beforeSecondRefresh = null;
   log = vi.fn<(message: string) => void>();
   resolve = vi.fn(async ({ key }: { key: string }) => {
     const found = TASKS[key.trim().toUpperCase()];
@@ -84,17 +87,22 @@ afterEach(async () => {
 function paseo() {
   return {
     agents: {
-      ref: (id: string) => ({
-        refresh: async () => {
-          const agent = agents.get(id);
-          return agent ? { agent: { id, labels: agent.labels, metadata: agent.metadata } } : null;
-        },
-        setMetadata: async (patch: Record<string, unknown>) => {
-          if (setMetadataFails) throw new Error("rejected");
-          const agent = agents.get(id)!;
-          agent.metadata = { ...agent.metadata, ...patch };
-        },
-      }),
+      ref: (id: string) => {
+        let refreshes = 0;
+        return {
+          refresh: async () => {
+            refreshes += 1;
+            if (refreshes === 2) beforeSecondRefresh?.(id);
+            const agent = agents.get(id);
+            return agent ? { agent: { id, cwd: agent.cwd, labels: agent.labels, metadata: agent.metadata } } : null;
+          },
+          setMetadata: async (patch: Record<string, unknown>) => {
+            if (setMetadataFails) throw new Error("rejected");
+            const agent = agents.get(id)!;
+            agent.metadata = { ...agent.metadata, ...patch };
+          },
+        };
+      },
     },
   };
 }
@@ -163,6 +171,22 @@ describe("link_plane_task", () => {
     expect((agents.get("caller")!.metadata.plane as PlaneMetadata).key).toBe("NT-267");
   });
 
+  it("refuses a workspace other than the one of the linked task, even with the same key", async () => {
+    agents.get("caller")!.metadata = { plane: TASKS["NT-267"] };
+    const result = await run({ key: "NT-267", workspace_slug: "other" });
+    expect(result).toEqual({ isError: true, text: linkedHint("NT-267") });
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("keeps a task that a person picked while Plane answered", async () => {
+    beforeSecondRefresh = (id) => {
+      agents.get(id)!.metadata = { plane: TASKS["NT-8"] };
+    };
+    const result = await run({ key: "NT-267" });
+    expect(result).toEqual({ isError: true, text: linkedHint("NT-8") });
+    expect((agents.get("caller")!.metadata.plane as PlaneMetadata).key).toBe("NT-8");
+  });
+
   it("returns the text of an unknown key", async () => {
     const result = await run({ key: "NT-999" });
     expect(result).toEqual({ isError: true, text: NO_SUCH_TASK_TEXT });
@@ -203,6 +227,11 @@ describe("link_plane_task for a pane the caller created", () => {
     expect(agents.get("caller")!.metadata.plane).toBeUndefined();
     expect(result.text).toContain("child");
     expect(result.text).toContain("NT-267");
+  });
+
+  it("looks the task up in the repository of the child, not of the caller", async () => {
+    await run({ key: "NT-267", agent_id: "child" });
+    expect(resolve).toHaveBeenCalledWith({ key: "NT-267", workspaceSlug: undefined, cwd: "/child-repo" });
   });
 
   it("leaves the marker of the child free, so its first typed turn gets the task text", async () => {

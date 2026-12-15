@@ -54,11 +54,16 @@ export interface LinkToolDeps {
 class Refusal extends Error {}
 
 interface TargetAgent {
+  cwd?: string | null;
   labels: Readonly<Record<string, string>>;
   metadata: Readonly<Record<string, import("@getpaseo/protocol/agent-types").JsonValue>>;
 }
 
 const sameKey = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase();
+
+/** The pane's link answers this call when it names the same task; a workspace given in the call must match too. */
+const sameTask = (linked: PlaneMetadata, input: { key: string; workspace_slug?: string }) =>
+  sameKey(linked.key, input.key) && (input.workspace_slug === undefined || linked.workspace_slug === input.workspace_slug);
 
 /**
  * The agent tool that links a pane to a Plane task, with the same link as the picker: `metadata.plane` and the
@@ -104,12 +109,20 @@ export function createLinkTool(deps: LinkToolDeps): AgentToolDefinition {
           if (!own && snapshot?.labels?.[PARENT_AGENT_LABEL] !== agent.id) throw new Refusal(NOT_YOUR_PANE_TEXT);
           const existing = readPlaneMetadata(snapshot?.metadata ?? (own ? agent.metadata : {}));
           if (existing) {
-            if (!sameKey(existing.key, input.key)) throw new Refusal(linkedHint(existing.key));
+            if (!sameTask(existing, input)) throw new Refusal(linkedHint(existing.key));
             return await answer(targetId, own, existing);
           }
           await deps.ready();
-          const workItemId = await deps.tasks.resolve({ key: input.key, workspaceSlug: input.workspace_slug, cwd: agent.cwd });
+          // The task must belong to the repository of the pane that gets the link, which for a created pane may differ.
+          const cwd = own ? agent.cwd : (snapshot?.cwd ?? null);
+          const workItemId = await deps.tasks.resolve({ key: input.key, workspaceSlug: input.workspace_slug, cwd });
           const plane = await deps.tasks.link(workItemId);
+          // The picker writes the link without this queue: look once more so a task picked meanwhile is kept.
+          const latest = readPlaneMetadata(((await handle.refresh())?.agent as TargetAgent | undefined)?.metadata);
+          if (latest) {
+            if (!sameTask(latest, input)) throw new Refusal(linkedHint(latest.key));
+            return await answer(targetId, own, latest);
+          }
           try {
             await handle.setMetadata({ plane });
           } catch {
