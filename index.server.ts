@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createAccount } from "./server/account";
 import { ensureDataDir, resolveDataDir } from "./server/data-dir";
+import { createLinkTool } from "./server/link-tool";
 import { createOpenHook } from "./server/open-hook";
 import { createPlaneClient } from "./server/plane-client";
 import { createPlaneTasks } from "./server/plane-tasks";
@@ -52,27 +53,6 @@ export default function contribute(server: PluginServerContext): () => void {
   server.handle(logoutRpc, guarded(() => account.logout()));
 
   const log = (message: string) => console.error(message);
-  // The open hook reads local files only. It must not wait for `ready`: an agent can open before the data
-  // directory exists, and then simply gets no server.
-  const open = createOpenHook({
-    currentCredential: () => account.currentCredential(),
-    mcpUrl: (credential) => account.mcpUrl(credential),
-    log,
-  });
-  // A sign out, a new sign-in or a revoked key leaves panes with a key that no longer works.
-  account.onCleared(open.clear);
-  const removeOpenHook = server.addHook("agent.open.before", open.hook);
-
-  const skills = createSkills({
-    client: account.client,
-    currentCredential: () => account.currentCredential(),
-    mcpUrl: (credential) => account.mcpUrl(credential),
-    attached: open.attached,
-    version: PLUGIN_VERSION,
-    log,
-  });
-  server.handle(skillsGetRpc, guarded(skills));
-
   const content = createTaskContent(dir);
   const tasks = createPlaneTasks({
     client: account.client,
@@ -93,6 +73,44 @@ export default function contribute(server: PluginServerContext): () => void {
   else log("the task search needs a newer Paseo; update Paseo on this host");
   server.handle(tasksLinkRpc, guarded(({ workItemId }) => tasks.link(workItemId)));
   server.handle(tasksStateRpc, guarded((input) => tasks.state(input)));
+
+  // A host without agent tools cannot build the tool; the plugin still runs and panes keep the picker.
+  let linkTool: ReturnType<typeof createLinkTool> | undefined;
+  try {
+    linkTool = createLinkTool({
+      tasks,
+      content,
+      currentCredential: () => account.currentCredential(),
+      ready: async () => {
+        const failure = await ready;
+        if (failure) throw failure;
+      },
+      log,
+    });
+  } catch {
+    log("this Paseo has no agent tools; agents cannot link their own panes");
+  }
+  // The open hook reads local files only. It must not wait for `ready`: an agent can open before the data
+  // directory exists, and then simply gets no server.
+  const open = createOpenHook({
+    currentCredential: () => account.currentCredential(),
+    mcpUrl: (credential) => account.mcpUrl(credential),
+    linkTool,
+    log,
+  });
+  // A sign out, a new sign-in or a revoked key leaves panes with a key that no longer works.
+  account.onCleared(open.clear);
+  const removeOpenHook = server.addHook("agent.open.before", open.hook);
+
+  const skills = createSkills({
+    client: account.client,
+    currentCredential: () => account.currentCredential(),
+    mcpUrl: (credential) => account.mcpUrl(credential),
+    attached: open.attached,
+    version: PLUGIN_VERSION,
+    log,
+  });
+  server.handle(skillsGetRpc, guarded(skills));
 
   // An older daemon refuses this hook name: the link and the pill still work, and the agent can read the
   // task through the Plane MCP.

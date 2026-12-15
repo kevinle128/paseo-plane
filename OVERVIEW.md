@@ -26,6 +26,18 @@ task through the Plane tools (`get_plane_task`).
 
 If the repository is in no Plane project, ask a Plane admin to add it to one.
 
+## Agents link their own pane
+
+New Claude Code, Codex and OMP panes get the tool `link_plane_task` and one line in their instructions. When an
+agent works on a Plane task, it calls the tool with the task key (for example `NT-267`). The plugin finds the
+task in the projects of the pane's repository and links it exactly like the picker: the pill shows the key, and
+the task text is in the tool result, so it is not sent a second time. A pane keeps one task: a second key is
+refused with the same text as the picker, and the same key again does nothing.
+
+When an agent creates a new pane to continue the same task, it calls the tool again with the same key and the
+`agent_id` of the new pane. The tool links only a pane that the calling agent created. The new pane gets the task
+text with the next message typed in it, not with a prompt that already started before the link. There is no tool to unlink a pane.
+
 ## Recaps
 
 When Paseo stores a recap for a linked pane, the plugin sends it to the Plane task with your token. It retries

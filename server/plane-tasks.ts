@@ -1,6 +1,13 @@
 import { z } from "zod";
 import type { PluginAttachmentItem, PluginAttachmentPaneSearchInput } from "@getpaseo/plugin";
-import { NO_PROJECT_TEXT, PLANE_UNREACHABLE_TEXT, SEARCH_AGAIN_TEXT, SIGN_IN_REQUIRED_TEXT } from "../shared/messages";
+import {
+  NO_PROJECT_TEXT,
+  NO_SUCH_TASK_TEXT,
+  PLANE_UNREACHABLE_TEXT,
+  SEARCH_AGAIN_TEXT,
+  SIGN_IN_REQUIRED_TEXT,
+  WORKSPACE_NEEDED_TEXT,
+} from "../shared/messages";
 import type { PlaneMetadata } from "../shared/plane-metadata";
 import { TASK_RESOURCE_TYPE } from "../shared/tasks";
 import { readRemote } from "./git-remote";
@@ -14,6 +21,8 @@ const MAX_ITEMS_PER_PROJECT = 500;
 // A server that keeps answering "more" with empty pages must not keep the picker busy forever.
 const MAX_PAGES_PER_PROJECT = 20;
 const MAX_DESCRIPTION_CHARS = 20_000;
+// A project identifier, a hyphen and the task number. Nothing else reaches a request.
+const KEY_PATTERN = /^([A-Za-z][A-Za-z0-9_]{0,31})-(\d{1,9})$/;
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 const Project = z.object({
@@ -110,7 +119,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     return current;
   }
 
-  async function get(credentialFile: CredentialFile, url: string): Promise<unknown> {
+  /** The parsed body of a 200 answer. With `missingIsNull`, a 404 gives `null` instead of an error. */
+  async function get(credentialFile: CredentialFile, url: string, missingIsNull = false): Promise<unknown> {
     let response;
     try {
       response = await deps.client.request({
@@ -125,6 +135,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     }
     // A 401 has already removed the credential through the client's callback.
     if (response.status === 401) throw new SignInRequiredError();
+    if (response.status === 404 && missingIsNull) return null;
     if (response.status !== 200) {
       deps.log(`plane request failed (HTTP ${response.status})`);
       throw new Error(PLANE_UNREACHABLE_TEXT);
@@ -188,6 +199,22 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     }
   }
 
+  function toRecord(credentialFile: CredentialFile, project: Project, item: z.infer<typeof WorkItem>): TaskRecord {
+    const key = `${project.identifier}-${item.sequence_id}`;
+    const state = item.state !== null && typeof item.state === "object" ? item.state : null;
+    return {
+      credentialId: credentialFile.id,
+      slug: project.workspace_slug,
+      projectId: project.project_id,
+      identifier: project.identifier,
+      key,
+      title: item.name,
+      url: `${credentialFile.webOrigin}/${project.workspace_slug}/browse/${key}/`,
+      stateName: state?.name ?? "",
+      descriptionHtml: item.description_html ?? "",
+    };
+  }
+
   async function search(input: PluginAttachmentPaneSearchInput): Promise<{ items: PluginAttachmentItem[] }> {
     const clearsAtStart = clears;
     const credentialFile = await credential();
@@ -215,30 +242,20 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
       }
       answered += 1;
       for (const item of listed) {
-        const key = `${project.identifier}-${item.sequence_id}`;
-        const state = item.state !== null && typeof item.state === "object" ? item.state : null;
-        const url = `${credentialFile.webOrigin}/${project.workspace_slug}/browse/${key}/`;
-        records.set(item.id, {
-          credentialId: credentialFile.id,
-          slug: project.workspace_slug,
-          projectId: project.project_id,
-          identifier: project.identifier,
-          key,
-          title: item.name,
-          url,
-          stateName: state?.name ?? "",
-          descriptionHtml: item.description_html ?? "",
-        });
+        const record = toRecord(credentialFile, project, item);
+        records.set(item.id, record);
         items.push({
           id: item.id,
-          identifier: key,
+          identifier: record.key,
           title: item.name,
-          url,
+          url: record.url,
           text: "",
           resourceType: TASK_RESOURCE_TYPE,
           group: project.identifier,
           icon: "circle-dot",
-          ...(state ? { status: { label: state.name, tone: state.group === "started" ? "running" : "neutral" } } : {}),
+          ...(item.state !== null && typeof item.state === "object"
+            ? { status: { label: item.state.name, tone: item.state.group === "started" ? "running" : "neutral" } }
+            : {}),
         });
       }
     }
@@ -250,6 +267,42 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
     for (const [id, record] of records) tasks.set(id, record);
     return { items };
+  }
+
+  /**
+   * The work item id of a key such as NT-267, for a repository's projects. Plane answers a key directly, so the
+   * task need not be open. The record is kept like a pick, so `link` can take the id.
+   */
+  async function resolve(input: { key: string; workspaceSlug?: string; cwd: string | null }): Promise<string> {
+    const parts = KEY_PATTERN.exec(input.key.trim());
+    if (!parts) throw new Error(NO_SUCH_TASK_TEXT);
+    const identifier = parts[1]!.toUpperCase();
+    const sequence = Number(parts[2]);
+    const clearsAtStart = clears;
+    const credentialFile = await credential();
+    const remote = await remoteOf(input.cwd);
+    if (!remote) throw new Error(NO_PROJECT_TEXT);
+    ensureSame(clearsAtStart);
+    const projects = await projectsFor(credentialFile, remote, clearsAtStart);
+    if (projects.length === 0) throw new Error(NO_PROJECT_TEXT);
+    const matching = projects.filter(
+      (project) => project.identifier.toUpperCase() === identifier && (!input.workspaceSlug || project.workspace_slug === input.workspaceSlug),
+    );
+    if (matching.length === 0) throw new Error(NO_SUCH_TASK_TEXT);
+    if (matching.length > 1) throw new Error(WORKSPACE_NEEDED_TEXT);
+    const project = matching[0]!;
+    const body = await get(
+      credentialFile,
+      `${credentialFile.origin}/api/v1/workspaces/${encodeURIComponent(project.workspace_slug)}/work-items/${project.identifier}-${sequence}/?expand=state`,
+      true,
+    );
+    if (body === null) throw new Error(NO_SUCH_TASK_TEXT);
+    const parsed = WorkItem.safeParse(body);
+    if (!parsed.success) throw new Error(PLANE_UNREACHABLE_TEXT);
+    const current = await deps.currentCredential();
+    if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
+    tasks.set(parsed.data.id, toRecord(credentialFile, project, parsed.data));
+    return parsed.data.id;
   }
 
   async function link(workItemId: string): Promise<PlaneMetadata> {
@@ -330,7 +383,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   /** Counts the clears: a change tells a holder of old Plane data that the account may have changed. */
   const generation = () => clears;
 
-  return { search, link, state, clear, generation };
+  return { search, resolve, link, state, clear, generation };
 }
 
 export type PlaneTasks = ReturnType<typeof createPlaneTasks>;
