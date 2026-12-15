@@ -1,3 +1,5 @@
+import { linkedHint } from "../shared/messages";
+
 /** Texts of the Plane settings screen. The wording follows the settings mockup. */
 export const messages = {
   section: "Plane",
@@ -26,7 +28,7 @@ export const taskMessages = {
   ruleMrTitle: "MR title",
   ruleMrDescription: "MR description",
   ruleMrDescriptionValue: "links to this Plane task",
-  linkedHint: (key: string) => `This pane is linked to ${key}. Open a new pane for another task`,
+  linkedHint,
   pillTitle: (key: string, title: string) => `Plane task ${key}: ${title}`,
   branchValue: (key: string) => `feat/${key}-<slug>`,
   mrTitleValue: (key: string) => `starts with ${key}`,

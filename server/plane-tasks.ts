@@ -1,6 +1,13 @@
 import { z } from "zod";
 import type { PluginAttachmentItem, PluginAttachmentPaneSearchInput } from "@getpaseo/plugin";
-import { NO_PROJECT_TEXT, PLANE_UNREACHABLE_TEXT, SEARCH_AGAIN_TEXT, SIGN_IN_REQUIRED_TEXT } from "../shared/messages";
+import {
+  NO_PROJECT_TEXT,
+  NO_SUCH_TASK_TEXT,
+  PLANE_UNREACHABLE_TEXT,
+  SEARCH_AGAIN_TEXT,
+  SIGN_IN_REQUIRED_TEXT,
+  WORKSPACE_NEEDED_TEXT,
+} from "../shared/messages";
 import type { PlaneMetadata } from "../shared/plane-metadata";
 import { TASK_RESOURCE_TYPE } from "../shared/tasks";
 import { readRemote } from "./git-remote";
@@ -14,6 +21,8 @@ const MAX_ITEMS_PER_PROJECT = 500;
 // A server that keeps answering "more" with empty pages must not keep the picker busy forever.
 const MAX_PAGES_PER_PROJECT = 20;
 const MAX_DESCRIPTION_CHARS = 20_000;
+// A project identifier, a hyphen and the task number. Nothing else reaches a request.
+const KEY_PATTERN = /^([A-Za-z][A-Za-z0-9_]{0,31})-(\d{1,9})$/;
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 const Project = z.object({
@@ -188,6 +197,22 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     }
   }
 
+  function toRecord(credentialFile: CredentialFile, project: Project, item: z.infer<typeof WorkItem>): TaskRecord {
+    const key = `${project.identifier}-${item.sequence_id}`;
+    const state = item.state !== null && typeof item.state === "object" ? item.state : null;
+    return {
+      credentialId: credentialFile.id,
+      slug: project.workspace_slug,
+      projectId: project.project_id,
+      identifier: project.identifier,
+      key,
+      title: item.name,
+      url: `${credentialFile.webOrigin}/${project.workspace_slug}/browse/${key}/`,
+      stateName: state?.name ?? "",
+      descriptionHtml: item.description_html ?? "",
+    };
+  }
+
   async function search(input: PluginAttachmentPaneSearchInput): Promise<{ items: PluginAttachmentItem[] }> {
     const clearsAtStart = clears;
     const credentialFile = await credential();
@@ -215,30 +240,20 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
       }
       answered += 1;
       for (const item of listed) {
-        const key = `${project.identifier}-${item.sequence_id}`;
-        const state = item.state !== null && typeof item.state === "object" ? item.state : null;
-        const url = `${credentialFile.webOrigin}/${project.workspace_slug}/browse/${key}/`;
-        records.set(item.id, {
-          credentialId: credentialFile.id,
-          slug: project.workspace_slug,
-          projectId: project.project_id,
-          identifier: project.identifier,
-          key,
-          title: item.name,
-          url,
-          stateName: state?.name ?? "",
-          descriptionHtml: item.description_html ?? "",
-        });
+        const record = toRecord(credentialFile, project, item);
+        records.set(item.id, record);
         items.push({
           id: item.id,
-          identifier: key,
+          identifier: record.key,
           title: item.name,
-          url,
+          url: record.url,
           text: "",
           resourceType: TASK_RESOURCE_TYPE,
           group: project.identifier,
           icon: "circle-dot",
-          ...(state ? { status: { label: state.name, tone: state.group === "started" ? "running" : "neutral" } } : {}),
+          ...(item.state !== null && typeof item.state === "object"
+            ? { status: { label: item.state.name, tone: item.state.group === "started" ? "running" : "neutral" } }
+            : {}),
         });
       }
     }
@@ -250,6 +265,41 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
     for (const [id, record] of records) tasks.set(id, record);
     return { items };
+  }
+
+  /**
+   * The work item id of a key such as NT-267, for a repository's projects. It lists the same open tasks as the
+   * picker and keeps the match, so `link` can take the id like a pick.
+   */
+  async function resolve(input: { key: string; workspaceSlug?: string; cwd: string | null }): Promise<string> {
+    const parts = KEY_PATTERN.exec(input.key.trim());
+    if (!parts) throw new Error(NO_SUCH_TASK_TEXT);
+    const identifier = parts[1]!.toUpperCase();
+    const sequence = Number(parts[2]);
+    const clearsAtStart = clears;
+    const credentialFile = await credential();
+    const remote = await remoteOf(input.cwd);
+    if (!remote) throw new Error(NO_PROJECT_TEXT);
+    ensureSame(clearsAtStart);
+    const projects = await projectsFor(credentialFile, remote, clearsAtStart);
+    if (projects.length === 0) throw new Error(NO_PROJECT_TEXT);
+    const matching = projects.filter(
+      (project) => project.identifier.toUpperCase() === identifier && (!input.workspaceSlug || project.workspace_slug === input.workspaceSlug),
+    );
+    if (matching.length === 0) throw new Error(NO_SUCH_TASK_TEXT);
+    if (matching.length > 1) throw new Error(WORKSPACE_NEEDED_TEXT);
+    const project = matching[0]!;
+    // Plane may not match a number in its search text, so a second look reads the open list without it.
+    for (const query of [String(sequence), ""]) {
+      const listed = await projectItems(credentialFile, project, query, clearsAtStart);
+      const item = listed.find((entry) => entry.sequence_id === sequence);
+      if (!item) continue;
+      const current = await deps.currentCredential();
+      if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
+      tasks.set(item.id, toRecord(credentialFile, project, item));
+      return item.id;
+    }
+    throw new Error(NO_SUCH_TASK_TEXT);
   }
 
   async function link(workItemId: string): Promise<PlaneMetadata> {
@@ -330,7 +380,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   /** Counts the clears: a change tells a holder of old Plane data that the account may have changed. */
   const generation = () => clears;
 
-  return { search, link, state, clear, generation };
+  return { search, resolve, link, state, clear, generation };
 }
 
 export type PlaneTasks = ReturnType<typeof createPlaneTasks>;
