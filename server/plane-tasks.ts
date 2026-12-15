@@ -119,7 +119,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     return current;
   }
 
-  async function get(credentialFile: CredentialFile, url: string): Promise<unknown> {
+  /** The parsed body of a 200 answer. With `missingIsNull`, a 404 gives `null` instead of an error. */
+  async function get(credentialFile: CredentialFile, url: string, missingIsNull = false): Promise<unknown> {
     let response;
     try {
       response = await deps.client.request({
@@ -134,6 +135,7 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     }
     // A 401 has already removed the credential through the client's callback.
     if (response.status === 401) throw new SignInRequiredError();
+    if (response.status === 404 && missingIsNull) return null;
     if (response.status !== 200) {
       deps.log(`plane request failed (HTTP ${response.status})`);
       throw new Error(PLANE_UNREACHABLE_TEXT);
@@ -268,8 +270,8 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
   }
 
   /**
-   * The work item id of a key such as NT-267, for a repository's projects. It lists the same open tasks as the
-   * picker and keeps the match, so `link` can take the id like a pick.
+   * The work item id of a key such as NT-267, for a repository's projects. Plane answers a key directly, so the
+   * task need not be open. The record is kept like a pick, so `link` can take the id.
    */
   async function resolve(input: { key: string; workspaceSlug?: string; cwd: string | null }): Promise<string> {
     const parts = KEY_PATTERN.exec(input.key.trim());
@@ -289,17 +291,18 @@ export function createPlaneTasks(deps: PlaneTasksDeps) {
     if (matching.length === 0) throw new Error(NO_SUCH_TASK_TEXT);
     if (matching.length > 1) throw new Error(WORKSPACE_NEEDED_TEXT);
     const project = matching[0]!;
-    // Plane may not match a number in its search text, so a second look reads the open list without it.
-    for (const query of [String(sequence), ""]) {
-      const listed = await projectItems(credentialFile, project, query, clearsAtStart);
-      const item = listed.find((entry) => entry.sequence_id === sequence);
-      if (!item) continue;
-      const current = await deps.currentCredential();
-      if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
-      tasks.set(item.id, toRecord(credentialFile, project, item));
-      return item.id;
-    }
-    throw new Error(NO_SUCH_TASK_TEXT);
+    const body = await get(
+      credentialFile,
+      `${credentialFile.origin}/api/v1/workspaces/${encodeURIComponent(project.workspace_slug)}/work-items/${project.identifier}-${sequence}/?expand=state`,
+      true,
+    );
+    if (body === null) throw new Error(NO_SUCH_TASK_TEXT);
+    const parsed = WorkItem.safeParse(body);
+    if (!parsed.success) throw new Error(PLANE_UNREACHABLE_TEXT);
+    const current = await deps.currentCredential();
+    if (clears !== clearsAtStart || current?.id !== credentialFile.id) throw new SignInRequiredError();
+    tasks.set(parsed.data.id, toRecord(credentialFile, project, parsed.data));
+    return parsed.data.id;
   }
 
   async function link(workItemId: string): Promise<PlaneMetadata> {

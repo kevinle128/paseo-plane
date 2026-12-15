@@ -627,44 +627,49 @@ describe("data dir", () => {
 
 describe("resolve", () => {
   const resolveInput = (overrides: Record<string, unknown> = {}) => ({ key: "NT-42", workspaceSlug: undefined, cwd: "/repo", ...overrides });
+  const BY_KEY = (key: string) => `/api/v1/workspaces/vtc/work-items/${key}/`;
+  const keyRoutes = (request: FakeRequest, url: URL): FakeReply => {
+    if (url.pathname === "/api/v1/users/me/repository-projects/") return { status: 200, body: [project] };
+    if (url.pathname === BY_KEY("NT-42")) return { status: 200, body: workItem(42, { name: "Done", group: "completed" }) };
+    if (url.pathname === BY_KEY("NT-7")) return { status: 200, body: workItem(7) };
+    return { status: 404, body: { error: "Work item not found" } };
+  };
 
-  it("finds the work item of a key in the projects of the repository and lets link use it", async () => {
-    setup(normalRoutes);
+  it("asks Plane for the key directly and lets link use the answer", async () => {
+    setup(keyRoutes);
     const workItemId = await tasks.resolve(resolveInput());
     expect(workItemId).toBe("wi-42");
-    expect(calls[1]?.url).toBe(`${API}${LIST}?state_group=backlog,unstarted,started&search=42&expand=state&per_page=100`);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url).toBe(`${API}${BY_KEY("NT-42")}?expand=state`);
+    expect(calls[1]?.headers["x-api-key"]).toBe(TOKEN);
     const plane = await tasks.link(workItemId);
     expect(plane).toMatchObject({ work_item_id: "wi-42", key: "NT-42", workspace_slug: "vtc", project_id: "p-1" });
   });
 
-  it("takes a key in lower case", async () => {
-    setup(normalRoutes);
+  it("finds a task that is no longer open", async () => {
+    setup(keyRoutes);
+    expect(await tasks.resolve(resolveInput())).toBe("wi-42");
+  });
+
+  it("takes a key in lower case and sends it in upper case", async () => {
+    setup(keyRoutes);
     expect(await tasks.resolve(resolveInput({ key: " nt-7 " }))).toBe("wi-7");
+    expect(calls[1]?.url).toContain(BY_KEY("NT-7"));
   });
 
-  it("looks again without the search text when the search does not find the number", async () => {
-    setup((request, url) => {
-      if (url.pathname !== LIST) return normalRoutes(request, url);
-      return url.searchParams.has("search")
-        ? { status: 200, body: { results: [], next_page_results: false } }
-        : { status: 200, body: { results: [workItem(7)], next_page_results: false } };
-    });
-    expect(await tasks.resolve(resolveInput({ key: "NT-7" }))).toBe("wi-7");
-  });
-
-  it("refuses a key that no open task has", async () => {
-    setup(normalRoutes);
+  it("refuses a key that Plane does not know", async () => {
+    setup(keyRoutes);
     await expect(tasks.resolve(resolveInput({ key: "NT-999" }))).rejects.toThrow(NO_SUCH_TASK_TEXT);
   });
 
   it.each(["42", "NT_42", "NT-", "NT-4x", "../x-1"])("refuses the malformed key %s without a request", async (key) => {
-    setup(normalRoutes);
+    setup(keyRoutes);
     await expect(tasks.resolve(resolveInput({ key }))).rejects.toThrow(NO_SUCH_TASK_TEXT);
     expect(calls).toHaveLength(0);
   });
 
-  it("refuses a key of a project the repository does not belong to", async () => {
-    setup(normalRoutes);
+  it("refuses a key of a project the repository does not belong to, without asking for the task", async () => {
+    setup(keyRoutes);
     await expect(tasks.resolve(resolveInput({ key: "ZZ-1" }))).rejects.toThrow(NO_SUCH_TASK_TEXT);
     expect(calls).toHaveLength(1);
   });
@@ -672,26 +677,33 @@ describe("resolve", () => {
   it("asks for the workspace when two workspaces have the same project key", async () => {
     setup((request, url) => {
       if (url.pathname === "/api/v1/users/me/repository-projects/") return { status: 200, body: [project, { ...project, workspace_slug: "other", project_id: "p-2" }] };
-      return normalRoutes(request, url);
+      return keyRoutes(request, url);
     });
     await expect(tasks.resolve(resolveInput())).rejects.toThrow(WORKSPACE_NEEDED_TEXT);
     expect(await tasks.resolve(resolveInput({ workspaceSlug: "vtc" }))).toBe("wi-42");
   });
 
   it("refuses when the repository is in no project", async () => {
-    setup(normalRoutes, { remote: null });
+    setup(keyRoutes, { remote: null });
     await expect(tasks.resolve(resolveInput())).rejects.toThrow(NO_PROJECT_TEXT);
   });
 
   it("refuses when nobody is signed in", async () => {
-    setup(normalRoutes);
+    setup(keyRoutes);
     signedIn = null;
     await expect(tasks.resolve(resolveInput())).rejects.toThrow(SIGN_IN_REQUIRED_TEXT);
     expect(calls).toHaveLength(0);
   });
 
-  it("says that Plane is not reachable", async () => {
+  it("says that Plane is not reachable, also for a server error on the key", async () => {
     setup(() => new Error("down"));
+    await expect(tasks.resolve(resolveInput())).rejects.toThrow(PLANE_UNREACHABLE_TEXT);
+    setup((request, url) => (url.pathname === BY_KEY("NT-42") ? { status: 500 } : keyRoutes(request, url)));
+    await expect(tasks.resolve(resolveInput())).rejects.toThrow(PLANE_UNREACHABLE_TEXT);
+  });
+
+  it("says that Plane is not reachable when the answer is not a work item", async () => {
+    setup((request, url) => (url.pathname === BY_KEY("NT-42") ? { status: 200, body: { nope: true } } : keyRoutes(request, url)));
     await expect(tasks.resolve(resolveInput())).rejects.toThrow(PLANE_UNREACHABLE_TEXT);
   });
 });
