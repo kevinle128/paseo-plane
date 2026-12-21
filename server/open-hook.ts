@@ -1,6 +1,6 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { AgentToolDefinition } from "@getpaseo/plugin/server";
-import { MCP_PROVIDERS, MCP_SERVER_NAME } from "../shared/constants";
+import { MCP_PROVIDERS, MCP_SERVER_NAME, SLP_ROLES } from "../shared/constants";
 import { readPlaneMetadata } from "../shared/plane-metadata";
 import { LINK_TOOL_NAME } from "./link-tool";
 import type { CredentialFile } from "./store";
@@ -41,8 +41,10 @@ export function linkPromptLine(linkedKey: string | null): string {
   return `When you work on a Plane task, call ${LINK_TOOL_NAME} with its key before anything else. ${oneTask} ${CONTINUE_TEXT("the same key")}`;
 }
 
+const SLP_SEAT_PROVIDERS: readonly string[] = MCP_PROVIDERS.flatMap((family) => SLP_ROLES.map((role) => `slp-${family}-${role}`));
+
 export const isMcpProvider = (provider: string | null): boolean =>
-  provider !== null && (MCP_PROVIDERS as readonly string[]).includes(provider);
+  provider !== null && ((MCP_PROVIDERS as readonly string[]).includes(provider) || SLP_SEAT_PROVIDERS.includes(provider));
 
 /**
  * The open hook and the agents it gave the Plane MCP server (agent id to credential id). The hook reads local files only, never

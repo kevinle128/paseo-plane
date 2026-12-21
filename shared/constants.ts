@@ -11,8 +11,10 @@ export const WORKSPACE_REFRESH_MS = 5 * 60 * 1000;
 export const CLIENT_NAME = "Paseo";
 /** The key of the Plane MCP server on an agent. It is specific to this plugin, so it does not take a name a user likely saved. */
 export const MCP_SERVER_NAME = "paseo-plane";
-/** The providers that get the Plane MCP server, the same list as Agent-Memory. Other providers get no entry. */
+/** The providers that get the Plane MCP server, the same list as Agent-Memory. Other providers get no entry, except the SLP seats of these families. */
 export const MCP_PROVIDERS = ["claude", "codex", "omp"] as const;
+/** An SLP seat has its own provider id `slp-<family>-<role>`, and it inherits the base provider of its family. */
+export const SLP_ROLES = ["supervisor", "lead", "peer"] as const;
 export const NEW_TASK_SKILL = "new-plane-task";
 export const NEW_TASK_COMMAND = "new-plane-task";
 export const NEW_MODULE_SKILL = "new-plane-module";

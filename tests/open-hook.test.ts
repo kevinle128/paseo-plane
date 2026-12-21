@@ -16,6 +16,25 @@ const credential: CredentialFile = {
 
 const linkTool = { name: "link_plane_task" } as AgentToolDefinition;
 
+const SLP_ATTACHED = ["claude", "codex", "omp"].flatMap((family) =>
+  ["supervisor", "lead", "peer"].map((role) => `slp-${family}-${role}`),
+);
+const SLP_REFUSED = [
+  "slp-pi-peer",
+  "slp-devin-peer",
+  "slp-opencode-peer",
+  "slp-cursor-peer",
+  "slp-antigravity-peer",
+  "slp-claude",
+  "slp-claude-",
+  "slp-claude-owner",
+  "slp-claude-lead-x",
+  "xslp-claude-lead",
+  "SLP-claude-lead",
+  "claude-lead",
+  "slp--lead",
+];
+
 function setup(current: () => Promise<CredentialFile | null> = async () => credential) {
   const log = vi.fn();
   const open = createOpenHook({ currentCredential: current, mcpUrl: (c) => `${c.origin}/mcp`, linkTool, log });
@@ -65,6 +84,21 @@ describe("open hook", () => {
   it.each(["claude", "codex", "omp"])("attaches for %s", async (provider) => {
     const { hook } = setup();
     expect(await hook({ request: request({ provider }) })).toBeDefined();
+  });
+
+  it.each(SLP_ATTACHED)("attaches the server, link tool and one prompt line for the SLP seat %s", async (provider) => {
+    const { hook, attached } = setup();
+    const result = await hook({ request: request({ provider }) });
+    expect(result?.mcpServers).toHaveProperty("paseo-plane");
+    expect(result?.tools).toEqual([linkTool]);
+    expect(result?.appendSystemPrompt).toHaveLength(1);
+    expect(attached.get("agent-1")).toBe("cred-1");
+  });
+
+  it.each(SLP_REFUSED)("adds nothing for the provider id %s", async (provider) => {
+    const { hook, attached } = setup();
+    expect(await hook({ request: request({ provider }) })).toBeUndefined();
+    expect(attached.size).toBe(0);
   });
 
   it("adds nothing for a provider that is not listed", async () => {
