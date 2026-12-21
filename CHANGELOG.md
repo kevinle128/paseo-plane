@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/kevinle128/paseo-plane/compare/v0.4.0...v0.4.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* give SLP seats of the claude, codex and omp families the Plane tools ([#15](https://github.com/kevinle128/paseo-plane/issues/15)) ([7661d60](https://github.com/kevinle128/paseo-plane/commit/7661d60ed872bd3a2e9e66859e332afd7e252e51))
+
 ## [0.4.0](https://github.com/kevinle128/paseo-plane/compare/v0.3.1...v0.4.0) (2026-12-15)
 
 
