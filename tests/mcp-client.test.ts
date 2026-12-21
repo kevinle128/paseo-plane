@@ -250,4 +250,35 @@ describe("skills.get preconditions", () => {
     await expect(get({ name: "new-plane-task", agentId: null, provider: "pi" })).rejects.toThrow(NO_PLANE_TOOLS_TEXT);
     await expect(get({ name: "new-plane-task", agentId: null, provider: null })).rejects.toThrow(NO_PLANE_TOOLS_TEXT);
   });
+
+  const SLP_ATTACHED = ["claude", "codex", "omp"].flatMap((family) =>
+    ["supervisor", "lead", "peer"].map((role) => `slp-${family}-${role}`),
+  );
+  const SLP_REFUSED = [
+    "slp-pi-peer",
+    "slp-devin-peer",
+    "slp-opencode-peer",
+    "slp-cursor-peer",
+    "slp-antigravity-peer",
+    "slp-claude",
+    "slp-claude-",
+    "slp-claude-owner",
+    "slp-claude-lead-x",
+    "xslp-claude-lead",
+    "SLP-claude-lead",
+    "claude-lead",
+    "slp--lead",
+  ];
+
+  describe.each(["new-plane-task", "new-plane-module"])("draft pane skill %s", (name) => {
+    it.each(SLP_ATTACHED)("is given to the SLP seat %s", async (provider) => {
+      const { get } = skills({ attached: [] });
+      expect(await get({ name, agentId: null, provider })).toEqual({ text: SKILL });
+    });
+
+    it.each(SLP_REFUSED)("is refused for the provider id %s", async (provider) => {
+      const { get } = skills({ attached: [] });
+      await expect(get({ name, agentId: null, provider })).rejects.toThrow(NO_PLANE_TOOLS_TEXT);
+    });
+  });
 });
